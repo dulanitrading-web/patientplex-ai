@@ -15,14 +15,13 @@ from app.models.doctor import Doctor
 from app.services.google_ads_engine import GoogleAdsEngine
 from app.services.meta_ads_engine import MetaAdsEngine
 from app.services.chatgpt_ads_engine import ChatGPTAdsEngine
-from app.services.linkedin_ads_engine import LinkedInAdsEngine
 from app.services.whatsapp_ads_engine import WhatsAppAdsEngine
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 
 class LaunchRequest(BaseModel):
-    platforms: list[str] = ["GOOGLE", "META", "CHATGPT", "LINKEDIN", "WHATSAPP"]  # Which platforms to launch on
+    platforms: list[str] = ["GOOGLE", "META", "CHATGPT", "WHATSAPP"]  # Which platforms to launch on
 
 
 class BudgetUpdate(BaseModel):
@@ -98,11 +97,6 @@ async def launch_campaigns(
             "create": lambda: ChatGPTAdsEngine(db).create_campaign(doctor),
             "optimize": None,
             "sync": None,
-        },
-        "LINKEDIN": {
-            "create": lambda: LinkedInAdsEngine(db).create_referral_campaign(doctor),
-            "optimize": None,
-            "sync": lambda c: LinkedInAdsEngine(db).sync_performance(c),
         },
         "WHATSAPP": {
             "create": lambda: WhatsAppAdsEngine(db).create_campaign(doctor),
@@ -287,9 +281,6 @@ async def sync_performance(
     elif campaign.platform == AdPlatform.META:
         engine = MetaAdsEngine(db)
         metrics = await engine.sync_performance(campaign)
-    elif campaign.platform == AdPlatform.LINKEDIN:
-        engine = LinkedInAdsEngine(db)
-        metrics = await engine.sync_performance(campaign)
     elif campaign.platform == AdPlatform.WHATSAPP:
         engine = WhatsAppAdsEngine(db)
         metrics = await engine.sync_performance(campaign)
@@ -436,7 +427,6 @@ async def update_ad_copy(
 
     For Google: RSA format (3-15 headlines max 30 chars, 2-4 descriptions max 90 chars)
     For Meta/WhatsApp: primary_text + headline format
-    For LinkedIn: intro_text + headline + description format
     For ChatGPT: headline + body + cta format
     """
     campaign = await _get_campaign(campaign_id, doctor.id, db)
@@ -473,14 +463,7 @@ async def update_ad_copy(
             headline=body.headlines[0] if body.headlines else "",
         )
 
-    elif campaign.platform == AdPlatform.LINKEDIN:
-        engine = LinkedInAdsEngine(db)
-        await engine.update_ad_copy(
-            campaign,
-            intro_text=body.descriptions[0] if body.descriptions else "",
-            headline=body.headlines[0] if body.headlines else "",
-            description=body.descriptions[1] if len(body.descriptions) > 1 else "",
-        )
+
 
     elif campaign.platform == AdPlatform.CHATGPT:
         engine = ChatGPTAdsEngine(db)
@@ -672,11 +655,6 @@ async def _platform_status_update(campaign: Campaign, new_status: str, db: Async
         result = await engine.update_campaign_status(campaign, new_status)
         return {"platform": "meta", **result}
 
-    elif campaign.platform == AdPlatform.LINKEDIN:
-        engine = LinkedInAdsEngine(db)
-        result = await engine.update_campaign_status(campaign, new_status)
-        return {"platform": "linkedin", **result}
-
     elif campaign.platform == AdPlatform.WHATSAPP:
         engine = WhatsAppAdsEngine(db)
         result = await engine.update_campaign_status(campaign, new_status)
@@ -704,11 +682,6 @@ async def _platform_budget_update(campaign: Campaign, new_daily_inr: float, db: 
         engine = MetaAdsEngine(db)
         result = await engine.update_budget(campaign, new_daily_inr)
         return {"platform": "meta", **result}
-
-    elif campaign.platform == AdPlatform.LINKEDIN:
-        engine = LinkedInAdsEngine(db)
-        result = await engine.update_budget(campaign, new_daily_inr)
-        return {"platform": "linkedin", **result}
 
     elif campaign.platform == AdPlatform.WHATSAPP:
         engine = WhatsAppAdsEngine(db)

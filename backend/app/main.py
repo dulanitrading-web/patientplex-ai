@@ -174,7 +174,7 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     description=(
         "Healthcare Patient Acquisition SaaS — automates Google Ads, Meta Ads, "
-        "LinkedIn Ads, ChatGPT Ads, Google My Business, WhatsApp AI receptionist, "
+        "ChatGPT Ads, Google My Business, WhatsApp AI receptionist, "
         "and smart appointment booking for healthcare clinics across India."
     ),
     version="0.1.0",

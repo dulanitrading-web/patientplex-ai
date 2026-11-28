@@ -19,7 +19,6 @@ class ConversionFeatures(BaseModel):
     source_google: float = 0
     source_meta: float = 0
     source_chatgpt: float = 0
-    source_linkedin: float = 0
     source_whatsapp_organic: float = 0
     response_time_minutes: float = 5
     messages_exchanged: float = 3

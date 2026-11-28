@@ -55,7 +55,7 @@ PLAN_CONFIG = {
         "trial_days": 0,
         "max_conversations": -1,  # Unlimited
         "max_campaigns": 15,
-        "platforms": ["GOOGLE", "META", "CHATGPT", "LINKEDIN"],
+        "platforms": ["GOOGLE", "META", "CHATGPT"],
         "features": [
             "whatsapp_receptionist", "phone_receptionist", "calendar_booking",
             "reminders", "unlimited_landing_pages", "call_recovery",
@@ -70,7 +70,7 @@ PLAN_CONFIG = {
         "max_conversations": -1,
         "max_campaigns": -1,
         "max_locations": 10,
-        "platforms": ["GOOGLE", "META", "CHATGPT", "LINKEDIN", "INSTAGRAM", "GMB"],
+        "platforms": ["GOOGLE", "META", "CHATGPT", "INSTAGRAM", "GMB"],
         "features": [
             "whatsapp_receptionist", "phone_receptionist", "calendar_booking",
             "reminders", "unlimited_landing_pages", "call_recovery",

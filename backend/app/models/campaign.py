@@ -1,4 +1,4 @@
-"""Campaign and Ad models for tracking ads across Google, Meta, and LinkedIn."""
+"""Campaign and Ad models for tracking ads across Google, Meta, and ChatGPT."""
 
 import enum
 import uuid
@@ -16,7 +16,6 @@ from app.db.base import Base
 class AdPlatform(str, enum.Enum):
     GOOGLE = "GOOGLE"
     META = "META"
-    LINKEDIN = "LINKEDIN"
     CHATGPT = "CHATGPT"
     INSTAGRAM = "INSTAGRAM"
     GMB = "GMB"

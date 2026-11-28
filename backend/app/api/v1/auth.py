@@ -273,7 +273,6 @@ async def get_integration_status(
     google_ads_configured = bool(getattr(doctor, 'google_ads_connected', False)) or bool(settings.GOOGLE_ADS_DEVELOPER_TOKEN)
     meta_ads_configured = bool(getattr(doctor, 'meta_ads_connected', False)) or bool(settings.META_APP_ID and settings.META_APP_SECRET)
     chatgpt_ads_configured = bool(settings.CHATGPT_ADS_API_KEY)
-    linkedin_configured = bool(settings.LINKEDIN_ACCESS_TOKEN)
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
     whatsapp_api_configured = bool(settings.WHATSAPP_API_TOKEN)
 
@@ -329,12 +328,6 @@ async def get_integration_status(
             "detail": "Connected" if chatgpt_ads_configured else "Add ChatGPT Ads API key to connect",
             "has_campaigns": "CHATGPT" in active_platforms,
             "credentials_configured": chatgpt_ads_configured,
-        },
-        "linkedin_ads": {
-            "status": _status("LINKEDIN", linkedin_configured),
-            "detail": "Connected" if linkedin_configured else "Add LinkedIn access token to connect",
-            "has_campaigns": "LINKEDIN" in active_platforms,
-            "credentials_configured": linkedin_configured,
         },
         "whatsapp_ads": {
             "status": _status("WHATSAPP", meta_ads_configured),

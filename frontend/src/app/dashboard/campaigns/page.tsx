@@ -115,7 +115,7 @@ export default function CampaignsPage() {
   async function handleLaunch() {
     setLoading(true);
     try {
-      await launchCampaigns(["GOOGLE", "META", "CHATGPT", "LINKEDIN", "WHATSAPP"]);
+      await launchCampaigns(["GOOGLE", "META", "CHATGPT", "WHATSAPP"]);
       await loadCampaigns();
     } finally {
       setLoading(false);
@@ -182,7 +182,6 @@ export default function CampaignsPage() {
   const platformIcon = (p: string) => {
     if (p === "GOOGLE") return "🔍";
     if (p === "META") return "📘";
-    if (p === "LINKEDIN") return "💼";
     if (p === "CHATGPT") return "🤖";
     if (p === "WHATSAPP") return "💬";
     return "📢";

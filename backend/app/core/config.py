@@ -102,7 +102,7 @@ class Settings(BaseSettings):
     CRON_SECRET: str = ""
 
     # Feature flags
-    ADS_ENABLED: bool = False  # Set True to enable ad platform integrations (Google/Meta/LinkedIn/GMB/GA4)
+    ADS_ENABLED: bool = False  # Set True to enable ad platform integrations (Google/Meta/GMB/GA4)
 
     # Google Ads API (requires ADS_ENABLED=true + developer token approval)
     GOOGLE_ADS_DEVELOPER_TOKEN: str = ""
@@ -114,11 +114,6 @@ class Settings(BaseSettings):
 
     # Google My Business API
     GOOGLE_GMB_API_KEY: str = ""
-
-    # LinkedIn Marketing API
-    LINKEDIN_CLIENT_ID: str = ""
-    LINKEDIN_CLIENT_SECRET: str = ""
-    LINKEDIN_ACCESS_TOKEN: str = ""
 
     # ChatGPT Ads (OpenAI Sponsored Answers)
     CHATGPT_ADS_API_KEY: str = ""

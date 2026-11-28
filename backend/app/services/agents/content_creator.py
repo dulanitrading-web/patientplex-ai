@@ -10,7 +10,7 @@ class ContentCreator(BaseAgent):
     name = "content_creator"
     display_name = "Content Creator"
     schedule = "0 9 * * 1"  # Monday 9 AM
-    description = "Generates weekly content: LinkedIn post, newsletter section, GMB post, WhatsApp broadcast."
+    description = "Generates weekly content: newsletter section, GMB post, WhatsApp broadcast."
 
     async def run(self, specialty: str = "dental") -> dict:
         self.log_start()
@@ -28,7 +28,6 @@ class ContentCreator(BaseAgent):
             "run_at": datetime.now().isoformat(),
             "mode": "demo",
             "content_pieces": {
-                "linkedin_post": "Draft: How one dental clinic reduced missed appointments by 40% using WhatsApp reminders [would be generated]",
                 "gmb_post": "Draft: Now accepting same-day appointments. Message us on WhatsApp! [would be generated]",
                 "whatsapp_broadcast": "Draft: Quick health tip for your patients [would be generated]",
             },

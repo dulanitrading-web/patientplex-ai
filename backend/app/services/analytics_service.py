@@ -203,7 +203,6 @@ class AnalyticsService:
         platform_to_channel = {
             AdPlatform.GOOGLE: "google_ads",
             AdPlatform.META: "meta_ads",
-            AdPlatform.LINKEDIN: "linkedin_ads",
         }
         for row in spend_rows:
             ch = platform_to_channel.get(row.platform, "other")

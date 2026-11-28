@@ -200,7 +200,6 @@ class ConversionPredictor:
             "source_google": 0.30,
             "source_meta": 0.25,
             "source_chatgpt": 0.35,
-            "source_linkedin": 0.15,
             "source_whatsapp_organic": 0.40,
             "response_time_minutes": -0.02,
             "messages_exchanged": 0.05,

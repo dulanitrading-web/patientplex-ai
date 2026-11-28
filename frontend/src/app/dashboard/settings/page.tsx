@@ -494,16 +494,6 @@ export default function SettingsPage() {
             }}
           />
           <IntegrationRow
-            icon={<BarChart3 className="w-4 h-4" />}
-            name="LinkedIn Ads"
-            status={mapIntegrationStatus(integrations?.linkedin_ads?.status)}
-            detail={integrations?.linkedin_ads?.detail || "Reach specialists and corporate employees for premium treatments"}
-            connectLabel="Setup instructions"
-            onConnect={() => {
-              setStatusMessage({ text: "LinkedIn Ads requires a Campaign Manager access token. Contact support@patientplex.ai for setup assistance.", type: "info" });
-            }}
-          />
-          <IntegrationRow
             icon={<MessageCircle className="w-4 h-4" />}
             name="WhatsApp Ads (CTWA)"
             status={mapIntegrationStatus(integrations?.whatsapp_ads?.status)}

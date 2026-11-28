@@ -2,7 +2,7 @@
 PatientPlex Marketing Brain — AI-powered performance marketing orchestrator.
 
 This is the central intelligence that makes PatientPlex a top 1% marketing platform.
-It analyzes data across Google, Meta, WhatsApp, ChatGPT, and LinkedIn to make
+It analyzes data across Google, Meta, WhatsApp, and ChatGPT to make
 real-time optimization decisions that no human agency can match.
 """
 
@@ -23,7 +23,7 @@ class MarketingBrain:
     2. Audience Intelligence — builds and refines patient personas from conversion data
     3. Creative Optimization — tests and selects best-performing ad copy/creatives
     4. Bid Strategy — real-time bid adjustments based on conversion probability
-    5. Channel Orchestration — coordinates messaging across Google, Meta, ChatGPT, LinkedIn, WhatsApp
+    5. Channel Orchestration — coordinates messaging across Google, Meta, ChatGPT, WhatsApp
     6. Predictive Analytics — forecasts patient volume and revenue
     7. Anomaly Detection — catches drops in performance before they become problems
     8. Competitor Monitoring — tracks competitor ad strategies and adjusts
@@ -47,7 +47,7 @@ class MarketingBrain:
         4. Score each channel: ROAS * 0.4 + (1/CPA) * 0.3 + volume * 0.3
         5. Reallocate budget proportional to channel scores
         6. Enforce minimums (no channel gets less than 10% of budget)
-        7. Apply changes to Google Ads, Meta, ChatGPT, LinkedIn APIs
+        7. Apply changes to Google Ads, Meta, ChatGPT APIs
 
         Returns: dict with old_allocation, new_allocation, expected_improvement
         """
@@ -55,7 +55,6 @@ class MarketingBrain:
             "google_ads": {"spend": 0, "conversions": 0, "revenue": 0, "roas": 0, "cpa": 0, "score": 0},
             "meta_ads": {"spend": 0, "conversions": 0, "revenue": 0, "roas": 0, "cpa": 0, "score": 0},
             "chatgpt_ads": {"spend": 0, "conversions": 0, "revenue": 0, "roas": 0, "cpa": 0, "score": 0},
-            "linkedin_ads": {"spend": 0, "conversions": 0, "revenue": 0, "roas": 0, "cpa": 0, "score": 0},
         }
 
         # TODO: Pull real data from each platform's API
@@ -115,7 +114,6 @@ class MarketingBrain:
                 "google_ads": {"keywords": [], "audiences": [], "bid_adjustments": {}},
                 "meta_ads": {"interests": [], "lookalikes": [], "exclusions": []},
                 "chatgpt_ads": {"query_targets": [], "content_angles": []},
-                "linkedin_ads": {"job_titles": [], "industries": [], "company_sizes": []},
             },
         }
         return persona

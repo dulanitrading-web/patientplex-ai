@@ -203,7 +203,7 @@ class BillingService:
                 }
 
         # Check platform access
-        if feature in ("META", "LINKEDIN"):
+        if feature in ("META",):
             if feature not in config["platforms"]:
                 return {
                     "allowed": False,

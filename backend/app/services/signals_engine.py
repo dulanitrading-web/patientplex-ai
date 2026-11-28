@@ -4,7 +4,7 @@ PatientPlex Conversion Signals Engine
 Tracks signals across all platforms, scores leads, and sends
 enhanced conversion data back to ad platforms for optimization.
 
-Platforms: Google Ads, Meta/Instagram, TikTok, LinkedIn, WhatsApp
+Platforms: Google Ads, Meta/Instagram, TikTok, WhatsApp
 Signals: page visits, form fills, WhatsApp messages, calls, bookings,
          no-shows, revenue, treatment type, time on site, device, location
 """
@@ -58,7 +58,6 @@ class Platform(str, Enum):
     META = "meta"  # Facebook + Instagram
     INSTAGRAM = "instagram"
     TIKTOK = "tiktok"
-    LINKEDIN = "linkedin"
     WHATSAPP = "whatsapp"
     ORGANIC = "organic"
     DIRECT = "direct"
@@ -318,27 +317,6 @@ class ConversionSignalsEngine:
                 tt["user"]["ttclid"] = signal.ttclid
             conversions["tiktok"] = tt
 
-        # LinkedIn Conversions API
-        if signal.hashed_email:
-            conversions["linkedin"] = {
-                "conversion": self._map_to_linkedin_conversion(
-                    signal.signal_type
-                ),
-                "conversionHappenedAt": signal.timestamp,
-                "conversionValue": {
-                    "currencyCode": "INR",
-                    "amount": str(signal.value_inr),
-                },
-                "user": {
-                    "userIds": [
-                        {
-                            "idType": "SHA256_EMAIL",
-                            "idValue": signal.hashed_email,
-                        }
-                    ]
-                },
-            }
-
         return conversions
 
     # === PLATFORM EVENT MAPPINGS ===
@@ -376,14 +354,6 @@ class ConversionSignalsEngine:
             SignalType.BOOKING_STARTED: "InitiateCheckout",
         }
         return mapping.get(signal_type, "CustomEvent")
-
-    def _map_to_linkedin_conversion(self, signal_type: SignalType) -> str:
-        mapping = {
-            SignalType.APPOINTMENT_BOOKED: "BOOK_APPOINTMENT",
-            SignalType.FORM_SUBMISSION: "SUBMIT_LEAD_FORM",
-            SignalType.PHONE_CALL: "PHONE_CALL",
-        }
-        return mapping.get(signal_type, "OTHER")
 
     # === HELPER METHODS ===
 

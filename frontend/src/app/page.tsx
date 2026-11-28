@@ -90,14 +90,6 @@ function OpenAILogo({ size = 20 }: { size?: number }) {
     </svg>
   );
 }
-function LinkedInLogo({ size = 20 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="#0A66C2">
-      <path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 0 1-2.063-2.065 2.064 2.064 0 1 1 2.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/>
-    </svg>
-  );
-}
-
 /* ─── Animated counter ─── */
 function Counter({ target, suffix = "", prefix = "" }: { target: number; suffix?: string; prefix?: string }) {
   const ref = useRef(null);
@@ -143,19 +135,19 @@ const TESTIMONIALS = [
 const PRICING_DATA = {
   monthly: [
     { name: "Starter", price: "9,999", period: "/mo", desc: "For solo clinics with 1 location", agencyPrice: "25,000", perPatient: "~₹200/patient", annualSave: "", valueTag: "", features: ["Google Ads — fully AI-managed", "WhatsApp AI receptionist (1,000 conversations)", "AI phone receptionist (24/7)", "5 auto-generated landing pages", "Google My Business management", "Website SEO audit + keyword tracking", "Smart appointment booking", "Conversion analytics dashboard", "Email + chat support"], cta: "Start free trial", highlight: false },
-    { name: "Growth", price: "24,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "75,000", perPatient: "~₹125/patient", annualSave: "", valueTag: "Best value — 2.5x more features vs Starter", features: ["4 ad platforms: Google + Meta + ChatGPT + LinkedIn", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "78% of clinics choose this" },
+    { name: "Growth", price: "24,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "75,000", perPatient: "~₹125/patient", annualSave: "", valueTag: "Best value — 2.5x more features vs Starter", features: ["3 ad platforms: Google + Meta + ChatGPT", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "78% of clinics choose this" },
     { name: "Enterprise", price: "49,999", period: "/mo", desc: "For multi-location clinics and hospital chains", agencyPrice: "2,00,000", perPatient: "~₹85/patient", annualSave: "", valueTag: "", features: ["Everything in Growth", "All 6 ad platforms + Instagram Reels", "Up to 10 locations managed", "Advanced SEO — competitor reports + content calendar", "Custom AI training on your clinic data", "Dedicated account manager", "API access for EHR/EMR integration", "DPDP-compliant audit logs", "White-label reporting", "Quarterly strategy reviews"], cta: "Contact sales", highlight: false },
   ],
   annual: [
     { name: "Starter", price: "7,999", period: "/mo", desc: "For solo clinics with 1 location", agencyPrice: "25,000", perPatient: "~₹160/patient", annualSave: "Save ₹24,000/yr", features: ["Google Ads — fully AI-managed", "WhatsApp AI receptionist (1,000 conversations)", "AI phone receptionist (24/7)", "5 auto-generated landing pages", "Google My Business management", "Website SEO audit + keyword tracking", "Smart appointment booking", "Conversion analytics dashboard", "Email + chat support"], cta: "Start free trial", highlight: false },
-    { name: "Growth", price: "19,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "75,000", perPatient: "~₹100/patient", annualSave: "Save ₹60,000/yr", valueTag: "Best value — 2.5x more features vs Starter", features: ["4 ad platforms: Google + Meta + ChatGPT + LinkedIn", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "78% of clinics choose this" },
+    { name: "Growth", price: "19,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "75,000", perPatient: "~₹100/patient", annualSave: "Save ₹60,000/yr", valueTag: "Best value — 2.5x more features vs Starter", features: ["3 ad platforms: Google + Meta + ChatGPT", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "78% of clinics choose this" },
     { name: "Enterprise", price: "39,999", period: "/mo", desc: "For multi-location clinics and hospital chains", agencyPrice: "2,00,000", perPatient: "~₹70/patient", annualSave: "Save ₹1,20,000/yr", features: ["Everything in Growth", "All 6 ad platforms + Instagram Reels", "Up to 10 locations managed", "Advanced SEO — competitor reports + content calendar", "Custom AI training on your clinic data", "Dedicated account manager", "API access for EHR/EMR integration", "DPDP-compliant audit logs", "White-label reporting", "Quarterly strategy reviews"], cta: "Contact sales", highlight: false },
   ],
 };
 
 const FAQS = [
   { q: "How quickly will I see new patients?", a: "Most clinics see their first AI-booked appointment within 48 hours of going live. Campaigns take 3–5 days to optimize fully, and you will typically see consistent patient flow by week two." },
-  { q: "Do I need to manage the ads myself?", a: "No. PatientPlex creates, launches, and optimizes your Google, Meta, ChatGPT, and LinkedIn ad campaigns automatically. You set your budget and target treatments — the AI handles everything else." },
+  { q: "Do I need to manage the ads myself?", a: "No. PatientPlex creates, launches, and optimizes your Google, Meta, and ChatGPT ad campaigns automatically. You set your budget and target treatments — the AI handles everything else." },
   { q: "What happens when a patient messages on WhatsApp?", a: "Our AI receptionist responds instantly in the patient’s language. It answers treatment questions using your clinic’s actual information, checks your calendar availability, and books the appointment — all without you lifting a finger." },
   { q: "Is my patient data secure?", a: "Yes. All data is encrypted at rest and in transit. We use Fernet symmetric encryption for OAuth tokens, HMAC-SHA256 for webhook verification, and maintain full audit logs. We are built for healthcare compliance from day one." },
   { q: "Can I try it before committing?", a: "Absolutely. Every plan starts with a 14-day free trial. No credit card required. You will have a working campaign with real patient enquiries before you pay anything." },
@@ -170,7 +162,7 @@ const MOCK_QUEUE = [
   { name: "Deepak S.", treatment: "Dental implant consult", time: "5m ago", amount: "₹500" },
 ];
 
-const TECH_STACK = ["WhatsApp Business API", "Google Ads API", "Meta Marketing API", "ChatGPT Ads API", "LinkedIn Marketing API", "Exotel Voice API"];
+const TECH_STACK = ["WhatsApp Business API", "Google Ads API", "Meta Marketing API", "ChatGPT Ads API", "Exotel Voice API"];
 
 const CHANNELS_DATA = [
   { name: "WhatsApp", border: "hover:border-green-300" },
@@ -178,7 +170,6 @@ const CHANNELS_DATA = [
   { name: "Instagram", border: "hover:border-pink-300" },
   { name: "Facebook", border: "hover:border-blue-300" },
   { name: "ChatGPT Ads", border: "hover:border-slate-300" },
-  { name: "LinkedIn Ads", border: "hover:border-sky-300" },
   { name: "Phone", border: "hover:border-violet-300" },
   { name: "Website", border: "hover:border-emerald-300" },
 ];
@@ -396,7 +387,6 @@ export default function LandingPage() {
                   <WhatsAppLogo key="w" size={18} />,
                   <InstagramLogo key="i" size={18} />,
                   <OpenAILogo key="o" size={18} />,
-                  <LinkedInLogo key="l" size={18} />,
                   <GoogleCalendarLogo key="c" size={18} />,
                 ].map((icon, i) => (
                   <div key={i} className="w-9 h-9 rounded-lg bg-white border border-slate-200 shadow-sm flex items-center justify-center hover:shadow-md hover:scale-105 transition-all">
@@ -580,7 +570,7 @@ export default function LandingPage() {
           </Reveal>
           <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {[
-              { icon: Rocket, title: "Autonomous Ads", desc: "AI runs Google, Meta, ChatGPT & LinkedIn ads without manual work" },
+              { icon: Rocket, title: "Autonomous Ads", desc: "AI runs Google, Meta & ChatGPT ads without manual work" },
               { icon: MessageCircle, title: "WhatsApp AI Receptionist", desc: "Never miss an enquiry — responds instantly, 24/7, in any language" },
               { icon: Calendar, title: "Smart Booking", desc: "Auto-schedule appointments and reduce no-shows with reminders" },
               { icon: Brain, title: "Marketing Brain", desc: "ML engine that learns from every campaign and optimizes daily" },
@@ -659,7 +649,7 @@ export default function LandingPage() {
           <div className="grid lg:grid-cols-2 gap-16 items-center">
             <Reveal>
               <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight leading-tight mb-6">One AI. Every patient channel. Zero missed leads.</h2>
-              <p className="text-lg text-slate-500 leading-relaxed">WhatsApp, Google, Instagram, ChatGPT, LinkedIn, phone calls &mdash; PatientPlex captures patients from every touchpoint and funnels them into your calendar.</p>
+              <p className="text-lg text-slate-500 leading-relaxed">WhatsApp, Google, Instagram, ChatGPT, phone calls &mdash; PatientPlex captures patients from every touchpoint and funnels them into your calendar.</p>
             </Reveal>
             <Reveal delay={0.15}>
               <div className="grid grid-cols-3 gap-4 relative">
@@ -671,7 +661,6 @@ export default function LandingPage() {
                     <InstagramLogo key="ig" size={28} />,
                     <FacebookLogo key="fb" size={28} />,
                     <OpenAILogo key="oa" size={28} />,
-                    <LinkedInLogo key="li" size={28} />,
                     <Phone key="ph" className="w-7 h-7 text-violet-600" />,
                     <Globe key="gl" className="w-7 h-7 text-emerald-600" />,
                   ];
@@ -740,7 +729,6 @@ export default function LandingPage() {
               { name: "Google Ads", desc: "Auto-optimize campaigns", logo: <GoogleAdsLogo size={24} /> },
               { name: "Meta Ads", desc: "Facebook + Instagram ads", logo: <MetaLogo size={24} /> },
               { name: "ChatGPT Ads", desc: "Sponsored answers in ChatGPT", logo: <OpenAILogo size={24} /> },
-              { name: "LinkedIn Ads", desc: "B2B doctor referral campaigns", logo: <LinkedInLogo size={24} /> },
               { name: "WhatsApp Business", desc: "AI chatbot receptionist", logo: <WhatsAppLogo size={24} /> },
               { name: "Google Calendar", desc: "Appointment sync", logo: <GoogleCalendarLogo size={24} /> },
               { name: "Google My Business", desc: "Review management", logo: <GoogleLogo size={24} /> },
@@ -911,9 +899,6 @@ export default function LandingPage() {
                       </div>
                       {t.platform === "google" && (
                         <svg width="20" height="20" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
-                      )}
-                      {t.platform === "linkedin" && (
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="#0A66C2"><path d="M20.5 2h-17A1.5 1.5 0 002 3.5v17A1.5 1.5 0 003.5 22h17a1.5 1.5 0 001.5-1.5v-17A1.5 1.5 0 0020.5 2zM8 19H5v-9h3zM6.5 8.25A1.75 1.75 0 118.3 6.5a1.78 1.78 0 01-1.8 1.75zM19 19h-3v-4.74c0-1.42-.6-1.93-1.38-1.93A1.74 1.74 0 0013 14.19V19h-3v-9h2.9v1.3a3.11 3.11 0 012.7-1.4c1.55 0 3.36.86 3.36 3.66z"/></svg>
                       )}
                       {t.platform === "twitter" && (
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="#000"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
@@ -1444,7 +1429,7 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto text-center">
           <p className="text-xs font-medium text-slate-400 uppercase tracking-widest mb-4">Powered by</p>
           <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-10">
-            {["Google Ads API", "Meta Marketing API", "ChatGPT Ads API", "LinkedIn Marketing API", "WhatsApp Business API", "Exotel Voice API", "OpenAI"].map((p, i) => (
+            {["Google Ads API", "Meta Marketing API", "ChatGPT Ads API", "WhatsApp Business API", "Exotel Voice API", "OpenAI"].map((p, i) => (
               <span key={i} className="text-sm sm:text-base font-bold text-slate-300 tracking-tight">{p}</span>
             ))}
           </div>
