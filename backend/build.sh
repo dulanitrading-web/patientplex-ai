@@ -17,8 +17,11 @@ sync_url = db_url.replace('postgresql+asyncpg://', 'postgresql://').replace('asy
 
 import psycopg2
 conn = psycopg2.connect(sync_url)
-conn.autocommit = True
+conn.autocommit = False
 cur = conn.cursor()
+# Serialize migration runners and fail rather than block indefinitely.
+cur.execute("SET LOCAL lock_timeout = '30s'")
+cur.execute("SELECT pg_advisory_xact_lock(1885434996, 1)")
 
 # Add new columns to doctors table
 columns = [
@@ -145,6 +148,7 @@ if cur.fetchone() != (True,):
     sys.exit('clinic_staff.role must use staff_role_enum')
 print('  ✓ clinic_staff.role schema verified')
 
+conn.commit()
 cur.close()
 conn.close()
 print('Database migrations complete!')
