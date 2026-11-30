@@ -8,12 +8,19 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from app.api.v1.auth import get_current_doctor
+from app.core.config import settings
 
 from app.services.agents import AGENT_REGISTRY, get_agent, get_all_agents
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/agents", tags=["agents"])
+# Platform agents are internal tooling shared by all clinics, so every route needs
+# a login and manual runs are limited to development until an operator role exists.
+router = APIRouter(
+    prefix="/agents", tags=["agents"], dependencies=[Depends(get_current_doctor)],
+)
 
 # In-memory run history (replace with DB when PostgreSQL is connected)
 _run_history: list[dict] = []
@@ -43,6 +50,8 @@ async def get_agent_info(agent_name: str):
 @router.post("/{agent_name}/run")
 async def run_agent(agent_name: str):
     """Manually trigger an agent run. Returns the result immediately."""
+    if settings.ENVIRONMENT != "development":
+        raise HTTPException(status_code=403, detail="Manual agent runs are restricted to platform operators")
     try:
         agent = get_agent(agent_name)
     except ValueError as e:
@@ -66,7 +75,8 @@ async def run_agent(agent_name: str):
             "run_at": datetime.utcnow().isoformat(),
             "error": str(e),
         })
-        raise HTTPException(status_code=500, detail=f"Agent run failed: {e}")
+        logger.exception("Agent run failed: %s", agent_name)
+        raise HTTPException(status_code=500, detail="Agent run failed")
 
 
 @router.get("/{agent_name}/history")
