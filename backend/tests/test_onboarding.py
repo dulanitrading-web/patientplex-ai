@@ -87,3 +87,27 @@ async def test_onboarding_status(client, auth_headers):
     data = resp.json()
     assert "current_step" in data
     assert "steps" in data
+
+
+@pytest.mark.asyncio
+async def test_step1_same_name_doctors_get_unique_slugs(client):
+    """Two doctors with the same name must both finish step 1 (no slug collision 500)."""
+    import uuid
+
+    slugs = []
+    for _ in range(2):
+        signup = await client.post("/api/v1/auth/signup", json={
+            "full_name": "Dr. Same Name",
+            "email": f"same-{uuid.uuid4().hex[:8]}@example.com",
+            "phone": "+919000000001",
+            "password": "TestPass123!",
+        })
+        assert signup.status_code == 201
+        headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
+        resp = await client.put("/api/v1/onboarding/step1", headers=headers, json={
+            "specialty": "DENTIST", "services": ["Root Canal"],
+        })
+        assert resp.status_code == 200, resp.text
+        slugs.append(resp.json()["subdomain_slug"])
+    assert slugs[0] != slugs[1]
+    assert slugs[1].startswith(slugs[0])

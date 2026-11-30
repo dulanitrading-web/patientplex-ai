@@ -24,6 +24,7 @@ from app.schemas.doctor import (
 )
 from app.schemas.specialty import SPECIALTY_CONFIGS
 from app.services.google_calendar import google_calendar_service
+from app.services.landing_page_generator import unique_slug
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ async def onboarding_step1(
     # Auto-generate a subdomain slug from the doctor's name
     if not doctor.subdomain_slug:
         slug = doctor.full_name.lower().replace(" ", "-").replace(".", "")
-        doctor.subdomain_slug = slug
+        doctor.subdomain_slug = await unique_slug(db, slug, doctor.id)
 
     await db.commit()
     await db.refresh(doctor)
