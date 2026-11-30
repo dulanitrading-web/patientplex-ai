@@ -150,7 +150,7 @@ class ConversionBridge:
             "event": "appointment_booked",
             "treatment": treatment,
             "conversion_value": conversion_value,
-            "google_ads_upload": google_upload_status,
+            "google_ads_upload": "not_attempted",
             "source_channel": event.source_channel,
         }
 

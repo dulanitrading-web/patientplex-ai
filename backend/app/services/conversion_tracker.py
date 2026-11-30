@@ -19,6 +19,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.call_log import ConversionEvent, ConversionStage
+from app.services.patient_records import mask_phone
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,7 @@ class ConversionTracker:
 
         logger.info(
             "Conversion: doctor=%s stage=%s channel=%s phone=%s",
-            doctor_id, stage.value, source_channel, patient_phone or "anon",
+            doctor_id, stage.value, source_channel, mask_phone(patient_phone) if patient_phone else "anon",
         )
         return event
 

@@ -166,8 +166,16 @@ class ReminderService:
         for appt in appointments:
             appt_dt = appointment_datetime(appt.appointment_date, appt.appointment_time)
             if appt_dt < cutoff:
+                old_status = appt.status
                 appt.status = AppointmentStatus.NO_SHOW
                 count += 1
+                try:
+                    from app.services.patient_records import apply_outcome_to_patient
+
+                    async with db.begin_nested():
+                        await apply_outcome_to_patient(db, appt, old_status, appt.revenue_amount)
+                except Exception as exc:
+                    logger.warning("No-show patient history update failed: %s", type(exc).__name__)
 
         if count:
             await db.commit()

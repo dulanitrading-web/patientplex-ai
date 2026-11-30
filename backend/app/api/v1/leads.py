@@ -11,11 +11,14 @@ this endpoint:
 
 import logging
 import os
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+
+from app.services.patient_records import find_patient, normalize_phone, upsert_patient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,33 +38,77 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/leads", tags=["leads"])
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# A repeat submission from the same phone inside this window is treated as a
+# duplicate (double-click, ad-platform webhook retry): no second alert.
+DUPLICATE_LEAD_WINDOW = timedelta(minutes=10)
+
+
 class LeadCaptureRequest(BaseModel):
     """Incoming lead from a landing page or ad form."""
-    patient_name: str
-    patient_phone: str
-    patient_email: str | None = None
-    treatment: str = "General Consultation"
-    keyword: str | None = None  # Search keyword that triggered the ad
-    lead_source: str = "Website"  # "Google Ads", "Meta Ads", "Website", etc.
-    landing_page: str | None = None  # Which LP they came from
-    doctor_slug: str | None = None  # To identify which doctor
-    doctor_id: str | None = None
+    patient_name: str = Field(min_length=1, max_length=255)
+    patient_phone: str = Field(min_length=1, max_length=32)
+    patient_email: str | None = Field(default=None, max_length=255)
+    treatment: str = Field(default="General Consultation", max_length=255)
+    keyword: str | None = Field(default=None, max_length=255)  # Search keyword that triggered the ad
+    lead_source: str = Field(default="Website", max_length=50)  # "Google Ads", "Meta Ads", "Website", etc.
+    landing_page: str | None = Field(default=None, max_length=500)  # Which LP they came from
+    doctor_slug: str | None = Field(default=None, max_length=255)  # To identify which doctor
+    doctor_id: str | None = Field(default=None, max_length=64)
     # UTM tracking
-    utm_source: str | None = None
-    utm_medium: str | None = None
-    utm_campaign: str | None = None
-    utm_term: str | None = None
-    utm_content: str | None = None
+    utm_source: str | None = Field(default=None, max_length=255)
+    utm_medium: str | None = Field(default=None, max_length=255)
+    utm_campaign: str | None = Field(default=None, max_length=255)
+    utm_term: str | None = Field(default=None, max_length=255)
+    utm_content: str | None = Field(default=None, max_length=255)
+
+    @field_validator("patient_name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("Name is required")
+        return v
+
+    @field_validator("patient_phone")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        normalized = normalize_phone(v)
+        if normalized is None:
+            raise ValueError("Enter a valid phone number")
+        return normalized
+
+    @field_validator("patient_email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        v = v.strip()
+        if not _EMAIL_RE.match(v):
+            raise ValueError("Enter a valid email address")
+        return v
+
+    @field_validator("treatment")
+    @classmethod
+    def _treatment(cls, v: str) -> str:
+        return v.strip() or "General Consultation"
+
+    @field_validator("lead_source")
+    @classmethod
+    def _source(cls, v: str) -> str:
+        return v.strip() or "Website"
 
 
 class LeadCaptureResponse(BaseModel):
     success: bool
     message: str
     lead_id: str | None = None
+    duplicate: bool = False
 
 
 @router.post("", response_model=LeadCaptureResponse)
 @router.post("/", response_model=LeadCaptureResponse)
+@limiter.limit("10/minute")
 async def capture_lead(
     body: LeadCaptureRequest,
     request: Request,
@@ -99,53 +146,53 @@ async def capture_lead(
     if doctor is None:
         raise HTTPException(status_code=422, detail="Clinic identifier required")
 
-    # Save lead to patients table (with dedup on phone number)
+    # Save lead to patients table, one row per clinic + phone.
     lead_id = None
+    duplicate = False
     try:
-        from app.models.patient import Patient
-        from sqlalchemy import and_
-        from datetime import datetime, timezone
-
-        # Normalize phone for dedup
-        normalized_phone = body.patient_phone.strip()
-        if not normalized_phone.startswith("+") and len(normalized_phone) == 10:
-            normalized_phone = f"+91{normalized_phone}"
-
-        # Check for existing patient with same phone
-        existing = await db.execute(
-            select(Patient).where(
-                and_(Patient.doctor_id == doctor.id, Patient.phone == normalized_phone)
-            )
+        inquiry_note = (
+            f"Treatment: {body.treatment} | Keyword: {body.keyword or 'N/A'} "
+            f"| LP: {body.landing_page or 'N/A'}"
         )
-        patient = existing.scalar_one_or_none()
-
-        if patient:
-            # Update existing patient instead of creating duplicate
-            patient.updated_at = datetime.now(timezone.utc)
-            if body.patient_email and not patient.email:
-                patient.email = body.patient_email
-            if body.patient_name and not patient.name:
-                patient.name = body.patient_name
-            logger.info("Lead matched existing patient: %s", patient.id)
-        else:
-            patient = Patient(
-                doctor_id=doctor.id,
-                name=body.patient_name,
-                phone=normalized_phone,
-                email=body.patient_email,
-                source=body.lead_source,
-                notes=f"Treatment: {body.treatment} | Keyword: {body.keyword or 'N/A'} | LP: {body.landing_page or 'N/A'}",
-            )
-            db.add(patient)
-
+        existing = await find_patient(db, doctor.id, body.patient_phone)
+        last_touch = existing.updated_at if existing is not None else None
+        patient, created = await upsert_patient(
+            db, doctor.id, body.patient_phone, body.patient_name,
+            email=body.patient_email,
+            source=body.lead_source,
+            utm_source=body.utm_source,
+            utm_campaign=body.utm_campaign,
+            notes=inquiry_note,
+        )
+        if patient is None:  # validator already normalised; defensive
+            raise HTTPException(status_code=422, detail="Enter a valid phone number")
+        if not created:
+            # A second submission moments after the last one is a resubmission
+            # of the same inquiry, not a new lead.
+            duplicate = _is_recent(last_touch)
+            if not duplicate and inquiry_note not in (patient.notes or ""):
+                patient.notes = f"{patient.notes}\n{inquiry_note}" if patient.notes else inquiry_note
         await db.flush()
         lead_id = str(patient.id)
         await db.commit()
-        logger.info("Lead saved to DB: patient_id=%s", lead_id)
+        logger.info("Lead saved: patient_id=%s new=%s duplicate=%s", lead_id, created, duplicate)
+    except HTTPException:
+        await db.rollback()
+        raise
     except Exception as exc:
         logger.error("Lead persistence failed (%s)", type(exc).__name__)
         await db.rollback()
         raise HTTPException(status_code=503, detail="Unable to save inquiry; please retry") from exc
+
+    if duplicate:
+        # Same person resubmitted moments ago (double submit / webhook retry):
+        # the clinic was already alerted.
+        return LeadCaptureResponse(
+            success=True,
+            message="Thank you! The clinic will call you within 10-15 minutes.",
+            lead_id=lead_id,
+            duplicate=True,
+        )
 
     # Send email alert to doctor
     try:
@@ -169,6 +216,14 @@ async def capture_lead(
         message="Thank you! The clinic will call you within 10-15 minutes.",
         lead_id=lead_id,
     )
+
+
+def _is_recent(moment: datetime | None) -> bool:
+    if moment is None:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - moment < DUPLICATE_LEAD_WINDOW
 
 
 async def _send_lead_alert_email(
