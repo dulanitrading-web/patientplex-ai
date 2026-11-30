@@ -24,6 +24,21 @@ def _normalize_indian_phone(v: str) -> str:
     return f"+91{m.group(1)}"
 
 
+def _normalize_whatsapp_business_number(v: str) -> str:
+    """Normalize a WhatsApp Business number to E.164.
+
+    Ten-digit Indian mobiles get +91; numbers with a country code (for example
+    Meta's +1 555 test numbers) are kept as +<digits>.
+    """
+    raw = re.sub(r"[\s\-().]+", "", v.strip())
+    if _INDIAN_PHONE_RE.match(raw):
+        return _normalize_indian_phone(raw)
+    digits = raw[1:] if raw.startswith("+") else (raw[2:] if raw.startswith("00") else None)
+    if digits is None or not digits.isdigit() or not 8 <= len(digits) <= 15 or digits[0] == "0":
+        raise ValueError("Enter the WhatsApp Business number with country code, e.g. +91 98765 43210")
+    return f"+{digits}"
+
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
@@ -96,7 +111,7 @@ class DoctorOnboardingStep4(BaseModel):
     @field_validator("whatsapp_number")
     @classmethod
     def validate_whatsapp_phone(cls, v: str) -> str:
-        return _normalize_indian_phone(v)
+        return _normalize_whatsapp_business_number(v)
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +187,12 @@ class ProfileUpdate(BaseModel):
     pincode: Optional[str] = Field(default=None, min_length=6, max_length=10)
     services: Optional[list[str]] = None
     monthly_budget: Optional[int] = Field(default=None, ge=1000)
+    whatsapp_number: Optional[str] = Field(default=None, min_length=8, max_length=20)
+
+    @field_validator("whatsapp_number")
+    @classmethod
+    def validate_profile_whatsapp(cls, v: str | None) -> str | None:
+        return _normalize_whatsapp_business_number(v) if v else v
 
     @field_validator("phone")
     @classmethod

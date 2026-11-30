@@ -439,3 +439,34 @@ async def test_token_introspection_uses_whatsapp_app(monkeypatch, meta_config):
     await WhatsAppService().check_connection(expected_number=BUSINESS_NUMBER)
     dbg = [c for c in calls if c.url.path.endswith("/debug_token")]
     assert dbg and dbg[0].url.params["access_token"] == "wa-app|wa-secret"
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("9876543210", "+919876543210"),
+    ("+91 98765 43210", "+919876543210"),
+    ("+1 555-183-2868", "+15551832868"),
+    ("0015551832868", "+15551832868"),
+])
+def test_whatsapp_business_number_accepts_international(raw, expected):
+    from app.schemas.doctor import ProfileUpdate
+    assert ProfileUpdate(whatsapp_number=raw).whatsapp_number == expected
+
+
+@pytest.mark.parametrize("raw", ["12345", "+0123456789", "abcdefghij"])
+def test_whatsapp_business_number_rejects_invalid(raw):
+    from pydantic import ValidationError
+    from app.schemas.doctor import ProfileUpdate
+    with pytest.raises(ValidationError):
+        ProfileUpdate(whatsapp_number=raw)
+
+
+@pytest.mark.asyncio
+async def test_settings_can_change_whatsapp_number_and_resets_verification(client, onboarded_doctor, db_session):
+    doctor = (await db_session.execute(select(Doctor))).scalars().first()
+    doctor.whatsapp_verified = True
+    await db_session.commit()
+    resp = await client.put("/api/v1/auth/profile", headers=onboarded_doctor, json={"whatsapp_number": "+1 555 183 2868"})
+    assert resp.status_code == 200, resp.text
+    await db_session.refresh(doctor)
+    assert doctor.whatsapp_number == "+15551832868"
+    assert doctor.whatsapp_verified is False

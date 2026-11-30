@@ -428,6 +428,7 @@ export async function updateProfile(data: {
   services?: string[];
   monthly_budget?: number;
   clinic_logo?: string;
+  whatsapp_number?: string;
 }) {
   const res = await fetchWithAuth("/auth/profile", {
     method: "PUT",
