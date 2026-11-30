@@ -487,7 +487,7 @@ class WhatsAppService:
                         warnings.append("webhook_not_subscribed")
             else:
                 checks.append({"name": "webhook_subscription", "ok": None,
-                               "detail": "Not checked: set WHATSAPP_BUSINESS_ACCOUNT_ID or META_APP_ID/META_APP_SECRET"})
+                               "detail": "Not checked: set WHATSAPP_BUSINESS_ACCOUNT_ID"})
 
         # 4. Inbound routing: Meta's number must match the clinic's saved number.
         if expected_number is not None:
@@ -531,13 +531,15 @@ class WhatsAppService:
         return {"error": info}
 
     async def _debug_token(self, client: httpx.AsyncClient) -> dict | None:
-        if not (settings.META_APP_ID and settings.META_APP_SECRET):
+        app_id = settings.WHATSAPP_APP_ID or settings.META_APP_ID
+        app_secret = settings.WHATSAPP_APP_SECRET or settings.META_APP_SECRET
+        if not (app_id and app_secret):
             return None
         try:
             response = await client.get(
                 f"{self.api_url}/debug_token",
                 params={"input_token": self.token,
-                        "access_token": f"{settings.META_APP_ID}|{settings.META_APP_SECRET}"},
+                        "access_token": f"{app_id}|{app_secret}"},
             )
         except httpx.HTTPError as exc:
             logger.warning("WhatsApp token introspection failed: %s", type(exc).__name__)

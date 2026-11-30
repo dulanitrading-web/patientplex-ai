@@ -419,3 +419,23 @@ async def test_unsigned_webhook_rejected_outside_development(client, monkeypatch
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     resp = await client.post("/api/v1/whatsapp/webhook", json={"entry": []})
     assert resp.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_webhook_accepts_whatsapp_app_secret_separate_from_ads_app(client, monkeypatch):
+    monkeypatch.setattr(settings, "META_APP_SECRET", "ads-app-secret")
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", "whatsapp-app-secret")
+    for secret, expected in (("whatsapp-app-secret", 200), ("ads-app-secret", 200), ("other", 403)):
+        raw, headers = _signed({"entry": []}, secret)
+        resp = await client.post("/api/v1/whatsapp/webhook", content=raw, headers=headers)
+        assert resp.status_code == expected, secret
+
+
+@pytest.mark.asyncio
+async def test_token_introspection_uses_whatsapp_app(monkeypatch, meta_config):
+    monkeypatch.setattr(settings, "WHATSAPP_APP_ID", "wa-app")
+    monkeypatch.setattr(settings, "WHATSAPP_APP_SECRET", "wa-secret")
+    calls = install_meta(monkeypatch, healthy_meta())
+    await WhatsAppService().check_connection(expected_number=BUSINESS_NUMBER)
+    dbg = [c for c in calls if c.url.path.endswith("/debug_token")]
+    assert dbg and dbg[0].url.params["access_token"] == "wa-app|wa-secret"

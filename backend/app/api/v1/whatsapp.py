@@ -89,17 +89,20 @@ async def verify_webhook(request: Request):
 
 
 async def verify_meta_signature(request: Request) -> None:
-    """Validate the X-Hub-Signature-256 header against META_APP_SECRET."""
-    app_secret = settings.META_APP_SECRET
-    if not app_secret:
+    """Validate X-Hub-Signature-256 against the WhatsApp app's secret.
+
+    Meta signs webhooks with the secret of the app subscribed to the WhatsApp
+    Business Account. That may be a different app from the Meta Ads app, so
+    WHATSAPP_APP_SECRET and META_APP_SECRET are both accepted.
+    """
+    secrets_ = [s for s in (settings.WHATSAPP_APP_SECRET, settings.META_APP_SECRET) if s]
+    if not secrets_:
         # Fail closed everywhere except explicit local development, so an
         # unset ENVIRONMENT cannot silently disable signature checks.
         if settings.ENVIRONMENT != "development":
-            logger.error("META_APP_SECRET is not set — rejecting unsigned WhatsApp webhook")
+            logger.error("WhatsApp app secret is not set — rejecting unsigned WhatsApp webhook")
             raise HTTPException(status_code=503, detail="Webhook verification not configured")
-        logger.warning(
-            "META_APP_SECRET is empty — skipping signature verification (dev mode only)"
-        )
+        logger.warning("WhatsApp app secret is empty — skipping signature verification (dev mode only)")
         return
 
     signature_header = request.headers.get("X-Hub-Signature-256", "")
@@ -107,12 +110,12 @@ async def verify_meta_signature(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Invalid signature format")
 
     raw_body = await request.body()
-    expected = hmac.new(
-        app_secret.encode(), raw_body, hashlib.sha256
-    ).hexdigest()
-
-    if not hmac.compare_digest(signature_header[7:], expected):
-        raise HTTPException(status_code=403, detail="Invalid webhook signature")
+    received = signature_header[7:]
+    for secret in secrets_:
+        expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(received, expected):
+            return
+    raise HTTPException(status_code=403, detail="Invalid webhook signature")
 
 
 @router.post("/webhook", dependencies=[Depends(verify_meta_signature)])

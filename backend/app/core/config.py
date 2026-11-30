@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     # Optional WhatsApp Business Account ID. The read-only connection check
     # uses it to confirm the app is subscribed to this account's webhooks.
     WHATSAPP_BUSINESS_ACCOUNT_ID: str = ""
+    # Meta app that owns the WhatsApp webhook and token, when it differs from
+    # the Meta Ads app (META_APP_ID / META_APP_SECRET). Falls back to those.
+    WHATSAPP_APP_ID: str = ""
+    WHATSAPP_APP_SECRET: str = ""
     # Approved Meta template names for business-initiated messages. Meta only
     # delivers free-form text inside the 24-hour customer service window, so
     # reminders and website-booking confirmations need approved templates.
