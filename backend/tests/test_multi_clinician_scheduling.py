@@ -573,3 +573,13 @@ async def test_two_clinics_cannot_use_each_others_clinicians(client, clinic, db_
     route = (await client.get("/api/v1/staff/route", headers=clinic["headers"],
                               params={"treatment": "Braces", "date": MONDAY.isoformat()})).json()
     assert b_ortho not in {o["staff_id"] for o in route["options"]}
+
+
+def test_clinician_display_name_does_not_double_title():
+    from app.models.clinic_staff import ClinicStaff
+    from app.services.scheduling import clinician_display_name
+
+    assert clinician_display_name(ClinicStaff(full_name="Dr Smoke", title="Dr.")) == "Dr Smoke"
+    assert clinician_display_name(ClinicStaff(full_name="Dr. Rao", title="Dr.")) == "Dr. Rao"
+    assert clinician_display_name(ClinicStaff(full_name="Drishti Rao", title="Dr.")) == "Dr. Drishti Rao"
+    assert clinician_display_name(ClinicStaff(full_name="Asha Rao", title="Dr.")) == "Dr. Asha Rao"

@@ -97,7 +97,10 @@ def _norm(value: str) -> str:
 def clinician_display_name(staff: ClinicStaff) -> str:
     name = (staff.full_name or "").strip()
     title = (staff.title or "").strip()
-    if title and not name.casefold().startswith(title.casefold()):
+    # "Dr." and "Dr Smoke": compare without punctuation so titles are not doubled.
+    bare_title = title.rstrip(".").casefold()
+    bare_name = name.replace(".", "").casefold()
+    if title and not (bare_name == bare_title or bare_name.startswith(bare_title + " ")):
         return f"{title} {name}"
     return name
 
