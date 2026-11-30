@@ -12,9 +12,12 @@ A patient clicking a Google Ad lands here and can:
 No login, no WhatsApp, no app download required.
 """
 
+import logging
 import os
 from datetime import date, time as time_type, timedelta
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -195,19 +198,49 @@ async def public_book_appointment(
     except (ValueError, IndexError):
         raise HTTPException(status_code=400, detail="Invalid time format. Use HH:MM")
 
-    # Check if slot is still available
-    existing = await db.execute(
+    # Validate treatment is offered by this clinic
+    offered_services = doctor.services or []
+    offered_lower = {s.strip().casefold() for s in offered_services}
+    if offered_lower and body.treatment.strip().casefold() not in offered_lower:
+        raise HTTPException(
+            status_code=422,
+            detail=f"This clinic does not offer '{body.treatment}'. Available: {', '.join(offered_services)}",
+        )
+
+    # Determine slot duration from clinic config (default 30 min)
+    from app.core.config import settings
+    duration_minutes = getattr(settings, "SLOT_DURATION_MINUTES", 30)
+
+    # Validate clinic hours: reject slots outside operating hours
+    start_hour = 9
+    end_hour = 20 if body.date.weekday() < 5 else 14
+    slot_start_minutes = appt_time.hour * 60 + appt_time.minute
+    slot_end_minutes = slot_start_minutes + duration_minutes
+    if slot_start_minutes < start_hour * 60 or slot_end_minutes > end_hour * 60:
+        raise HTTPException(status_code=400, detail="Selected time is outside clinic hours")
+
+    # Reject Sundays
+    if body.date.weekday() == 6:
+        raise HTTPException(status_code=400, detail="Clinic is closed on Sundays")
+
+    # Check for overlapping appointments (not just exact time match)
+    existing_result = await db.execute(
         select(Appointment).where(
             and_(
                 Appointment.doctor_id == doctor.id,
                 Appointment.appointment_date == body.date,
-                Appointment.appointment_time == appt_time,
                 Appointment.status.notin_([AppointmentStatus.CANCELLED]),
             )
-        )
+        ).with_for_update()
     )
-    if existing.scalar_one_or_none():
-        raise HTTPException(status_code=409, detail="This time slot is no longer available. Please choose another.")
+    for booked in existing_result.scalars().all():
+        booked_start = booked.appointment_time.hour * 60 + booked.appointment_time.minute
+        booked_end = booked_start + booked.duration_minutes
+        if slot_start_minutes < booked_end and booked_start < slot_end_minutes:
+            raise HTTPException(
+                status_code=409,
+                detail="This time slot is no longer available. Please choose another.",
+            )
 
     # Create appointment
     appointment = Appointment(
@@ -217,7 +250,7 @@ async def public_book_appointment(
         treatment=body.treatment,
         appointment_date=body.date,
         appointment_time=appt_time,
-        duration_minutes=30,
+        duration_minutes=duration_minutes,
         status=AppointmentStatus.CONFIRMED,
         source=body.source,
         patient_email=body.patient_email,
@@ -226,7 +259,8 @@ async def public_book_appointment(
     db.add(appointment)
     await db.commit()
 
-    # Send email confirmation (non-blocking)
+    # Send email confirmation (non-blocking — don't fail the booking)
+    email_status = "not_requested"
     if body.patient_email:
         try:
             from app.services.email_service import send_appointment_confirmation
@@ -241,8 +275,13 @@ async def public_book_appointment(
                 clinic_address=doctor.clinic_address or "",
                 clinic_phone=doctor.phone or "",
             )
-        except Exception:
-            pass
+            email_status = "sent"
+        except Exception as exc:
+            email_status = "failed"
+            logger.warning(
+                "Email confirmation failed for public booking (doctor=%s, patient=%s): %s",
+                doctor.id, body.patient_name, type(exc).__name__,
+            )
 
     # Track conversion
     try:
@@ -265,4 +304,5 @@ async def public_book_appointment(
             "address": (doctor.clinic_address or "").strip(),
             "phone": (doctor.phone or "").strip(),
         },
+        "email_status": email_status,
     }

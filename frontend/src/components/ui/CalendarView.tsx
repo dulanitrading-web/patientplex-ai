@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { ChevronLeft, ChevronRight, Clock, User } from "lucide-react";
 
 interface CalendarAppointment {
@@ -54,7 +54,11 @@ const STATUS_COLORS: Record<string, { bg: string; border: string; text: string }
 };
 
 export default function CalendarView({ appointments, onSelectAppointment, onDateChange }: CalendarViewProps) {
-  const [currentDate, setCurrentDate] = useState(new Date());
+  // Avoid hydration mismatch — initialize to null, set on mount
+  const [currentDate, setCurrentDate] = useState<Date>(
+    () => new Date(2026, 0, 1) // SSR-safe placeholder
+  );
+  useEffect(() => { setCurrentDate(new Date()); }, []);
   const [view, setView] = useState<"week" | "day">("week");
 
   const weekDates = useMemo(() => getWeekDates(currentDate), [currentDate]);

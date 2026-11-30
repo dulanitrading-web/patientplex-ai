@@ -44,9 +44,8 @@ class DoctorNotifier:
             f"📅 *Date:* {date_str}\n"
             f"🕐 *Time:* {time_str}\n"
             f"⏱️ *Duration:* {appointment.duration_minutes} minutes\n"
-            f"📍 *Source:* {'Missed call → WhatsApp' if hasattr(appointment, 'source') else 'WhatsApp'}\n\n"
-            f"This appointment has been added to your Google Calendar. "
-            f"The patient has received a WhatsApp confirmation."
+            f"📍 *Source:* {getattr(appointment, 'source', 'WhatsApp')}\n\n"
+            f"Check your calendar and dashboard for details."
         )
 
         doctor_phone = doctor.whatsapp_number or doctor.phone

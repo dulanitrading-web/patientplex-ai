@@ -324,4 +324,92 @@ class GoogleCalendarService:
         }
 
 
+    async def delete_event(
+        self,
+        doctor_id: str,
+        event_id: str,
+        db: AsyncSession,
+    ) -> dict:
+        """Delete (cancel) a calendar event by its Google event ID.
+
+        Args:
+            doctor_id: UUID of the doctor who owns the calendar.
+            event_id: The Google Calendar event ID to delete.
+            db: Active database session.
+
+        Returns:
+            A dict with ``deleted`` status and ``event_id``.
+
+        Raises:
+            ValueError: If the doctor's Google Calendar is not connected.
+        """
+        result = await db.execute(
+            select(Doctor).where(Doctor.id == doctor_id)
+        )
+        doctor = result.scalar_one()
+
+        if not doctor.google_calendar_connected or not doctor.google_calendar_token:
+            raise ValueError("Google Calendar is not connected for this doctor.")
+
+        service = await self._build_service(
+            doctor.google_calendar_token, db=db, doctor_id=str(doctor.id)
+        )
+        calendar_id = doctor.google_calendar_id or "primary"
+
+        try:
+            service.events().delete(
+                calendarId=calendar_id, eventId=event_id
+            ).execute()
+            logger.info("Deleted calendar event %s for doctor %s", event_id, doctor_id)
+            return {"deleted": True, "event_id": event_id}
+        except Exception as exc:
+            logger.warning(
+                "Failed to delete calendar event %s: %s", event_id, type(exc).__name__
+            )
+            raise
+
+    async def update_event(
+        self,
+        doctor_id: str,
+        event_id: str,
+        updates: dict,
+        db: AsyncSession,
+    ) -> dict:
+        """Update (patch) a calendar event.
+
+        Args:
+            doctor_id: UUID of the doctor.
+            event_id: The Google Calendar event ID to update.
+            updates: Dict of event fields to patch (summary, start, end, etc.).
+            db: Active database session.
+
+        Returns:
+            A dict with the updated event fields.
+        """
+        result = await db.execute(
+            select(Doctor).where(Doctor.id == doctor_id)
+        )
+        doctor = result.scalar_one()
+
+        if not doctor.google_calendar_connected or not doctor.google_calendar_token:
+            raise ValueError("Google Calendar is not connected for this doctor.")
+
+        service = await self._build_service(
+            doctor.google_calendar_token, db=db, doctor_id=str(doctor.id)
+        )
+        calendar_id = doctor.google_calendar_id or "primary"
+
+        updated_event = (
+            service.events()
+            .patch(calendarId=calendar_id, eventId=event_id, body=updates)
+            .execute()
+        )
+        return {
+            "event_id": updated_event["id"],
+            "summary": updated_event.get("summary"),
+            "start": updated_event.get("start", {}).get("dateTime"),
+            "end": updated_event.get("end", {}).get("dateTime"),
+        }
+
+
 google_calendar_service = GoogleCalendarService()

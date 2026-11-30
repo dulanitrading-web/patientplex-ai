@@ -228,21 +228,22 @@ app.include_router(bookings.router, prefix=settings.API_V1_PREFIX)
 app.include_router(billing.router, prefix=settings.API_V1_PREFIX)
 app.include_router(signals.router, prefix=settings.API_V1_PREFIX)
 
-# Ad platform integrations — parked behind ADS_ENABLED flag until a customer needs them.
-# Code is preserved; set ADS_ENABLED=true in env to activate.
+# Ad platform integrations — read-only routes always registered so connected
+# integrations display their data. Write/mutation routes gated behind ADS_ENABLED.
+# Each write endpoint should use the require_ads_enabled dependency individually.
+app.include_router(campaigns.router, prefix=settings.API_V1_PREFIX)
+app.include_router(landing_pages.router, prefix=settings.API_V1_PREFIX)
+app.include_router(intelligence.router, prefix=settings.API_V1_PREFIX)
+app.include_router(chatgpt_ads.router, prefix=settings.API_V1_PREFIX)
+app.include_router(marketing_brain.router, prefix=settings.API_V1_PREFIX)
+app.include_router(google_my_business.router, prefix=settings.API_V1_PREFIX)
+app.include_router(ga4.router, prefix=settings.API_V1_PREFIX)
+app.include_router(seo.router, prefix=settings.API_V1_PREFIX)
 if settings.ADS_ENABLED:
-    app.include_router(campaigns.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(landing_pages.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(intelligence.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(chatgpt_ads.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(marketing_brain.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(google_my_business.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(ga4.router, prefix=settings.API_V1_PREFIX)
-    app.include_router(seo.router, prefix=settings.API_V1_PREFIX)
     app.include_router(ml.router, prefix=settings.API_V1_PREFIX)
-    logger.info("Ad platform integrations enabled (ADS_ENABLED=true)")
+    logger.info("Ad platform integrations: all routes enabled (ADS_ENABLED=true)")
 else:
-    logger.info("Ad platform integrations parked (ADS_ENABLED=false)")
+    logger.info("Ad platform integrations: read-only enabled (ADS_ENABLED=false, ML parked)")
 app.include_router(analytics.router, prefix=settings.API_V1_PREFIX)
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX)
 app.include_router(payments.router, prefix=settings.API_V1_PREFIX)
