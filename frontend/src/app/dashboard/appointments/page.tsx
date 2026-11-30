@@ -6,7 +6,7 @@ import {
   ArrowLeft, Calendar, CheckCircle2, Clock, XCircle, User, Plus,
   Loader2, Filter, Phone, X, Stethoscope, LayoutGrid, List, IndianRupee, Download,
 } from "lucide-react";
-import { getAppointments, updateAppointmentStatus, getAppointmentStats, bookAppointment, getClinicStaff, getMe, sendFeedbackRequest } from "@/lib/api";
+import { getAppointments, updateAppointmentStatus, getAppointmentStats, bookAppointment, getClinicStaff, getMe, sendFeedbackRequest, retryCalendarSync } from "@/lib/api";
 import { MessageCircle as MessageCircleIcon } from "lucide-react";
 import CalendarView from "@/components/ui/CalendarView";
 import WalkInQueue from "@/components/ui/WalkInQueue";
@@ -24,7 +24,13 @@ interface Appointment {
   reminder_2h_sent: boolean;
   notes: string | null;
   created_at: string;
+  staff_id?: string | null;
+  staff_name?: string | null;
+  practitioner?: string | null;
+  calendar_sync_status?: string | null;
 }
+
+const CALENDAR_SYNC_FAILED = ["failed", "delete_failed"];
 
 interface Stats {
   total_booked: number;
@@ -65,6 +71,8 @@ export default function AppointmentsPage() {
   }>>([]);
   const [practitionerId, setPractitionerId] = useState("");
   const [staffLoadFailed, setStaffLoadFailed] = useState(false);
+  const [bookingError, setBookingError] = useState("");
+  const [syncing, setSyncing] = useState<string | null>(null);
   const [form, setForm] = useState({
     patient_name: "",
     patient_phone: "",
@@ -113,6 +121,7 @@ export default function AppointmentsPage() {
   async function handleBook() {
     if (!form.patient_name.trim() || !form.patient_phone.trim() || !form.treatment) return;
     setBooking(true);
+    setBookingError("");
     try {
       await bookAppointment({ ...form, staff_id: practitionerId || undefined });
       setPractitionerId("");
@@ -120,10 +129,31 @@ export default function AppointmentsPage() {
       setForm({ patient_name: "", patient_phone: "", treatment: services[0] || "", date: new Date().toISOString().split("T")[0], time: "10:00", source: "Walk-in", notes: "" });
       await load();
     } catch (err) {
-      console.error("Booking failed:", err);
+      // e.g. 409 "already has an overlapping appointment", 400 outside hours / on leave
+      setBookingError(err instanceof Error ? err.message : "Booking failed. Please try again.");
     } finally {
       setBooking(false);
     }
+  }
+
+  async function retrySync(id: string) {
+    setSyncing(id);
+    try {
+      await retryCalendarSync(id);
+      await load();
+    } catch {
+      /* status stays visible as failed */
+    } finally {
+      setSyncing(null);
+    }
+  }
+
+  function eligiblePractitioners() {
+    const treatment = form.treatment.trim().toLowerCase();
+    const active = practitioners.filter((p) => p.is_active);
+    // Same rule as the server: clinicians who list the treatment, else generalists.
+    const specialists = active.filter((p) => p.services.some((s) => s.trim().toLowerCase() === treatment));
+    return specialists.length > 0 ? specialists : active.filter((p) => p.services.length === 0);
   }
 
   async function markStatus(id: string, status: string, options?: { revenue_amount?: number; treatment_done?: string }) {
@@ -267,10 +297,8 @@ export default function AppointmentsPage() {
                 onChange={(event) => setPractitionerId(event.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >
-                <option value="">Assign later</option>
-                {practitioners.filter((practitioner) => practitioner.is_active && practitioner.services.some(
-                  (service) => service.trim().toLowerCase() === form.treatment.trim().toLowerCase()
-                )).map((practitioner) => (
+                <option value="">Any available (auto-assign)</option>
+                {eligiblePractitioners().map((practitioner) => (
                   <option key={practitioner.id} value={practitioner.id}>{practitioner.full_name}</option>
                 ))}
               </select>
@@ -305,6 +333,9 @@ export default function AppointmentsPage() {
               </select>
             </div>
           </div>
+          {bookingError && (
+            <p role="alert" className="mt-3 text-sm text-red-600">{bookingError}</p>
+          )}
           <div className="flex justify-end mt-4">
             <button
               onClick={handleBook}
@@ -387,7 +418,12 @@ export default function AppointmentsPage() {
                   </div>
                   <div>
                     <div className="font-medium text-slate-900">{a.patient_name}</div>
-                    <div className="text-sm text-slate-500">{a.treatment}</div>
+                    <div className="text-sm text-slate-500">
+                      {a.treatment}
+                      {(a.practitioner || a.staff_name) && (
+                        <span className="text-slate-400"> · {a.practitioner || a.staff_name}</span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2 text-xs text-slate-400 mt-1">
                       <Calendar className="w-3 h-3" /> {a.date}
                       <Clock className="w-3 h-3 ml-1" /> {a.time}
@@ -400,6 +436,19 @@ export default function AppointmentsPage() {
                       {a.reminder_24h_sent && <span className="text-[10px] text-slate-400">24h ✓</span>}
                       {a.reminder_2h_sent && <span className="text-[10px] text-slate-400">2h ✓</span>}
                       {a.notes && <span className="text-[10px] text-slate-400">📝 {a.notes}</span>}
+                      {a.calendar_sync_status === "synced" && (
+                        <span className="text-[10px] text-slate-400">Calendar ✓</span>
+                      )}
+                      {a.calendar_sync_status && CALENDAR_SYNC_FAILED.includes(a.calendar_sync_status) && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); retrySync(a.id); }}
+                          disabled={syncing === a.id}
+                          className="text-[10px] font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-1.5 py-0.5 rounded disabled:opacity-50"
+                          title="Google Calendar sync failed — the appointment is saved. Click to retry."
+                        >
+                          {syncing === a.id ? "Retrying…" : a.calendar_sync_status === "delete_failed" ? "Calendar removal failed · Retry" : "Calendar sync failed · Retry"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

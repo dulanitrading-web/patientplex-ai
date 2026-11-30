@@ -275,6 +275,11 @@ export async function bookAppointment(data: {
   return res.json();
 }
 
+export async function retryCalendarSync(id: string) {
+  const res = await fetchWithAuth(`/bookings/${id}/calendar-sync`, { method: "POST" });
+  return res.json();
+}
+
 // Conversations
 export async function getConversations(status?: string) {
   const query = status ? `?status=${status}` : "";

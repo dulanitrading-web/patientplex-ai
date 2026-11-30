@@ -24,12 +24,34 @@ interface DoctorProfile {
   services: string[];
   logo: string | null;
   phone: string;
+  clinicians?: Clinician[];
+}
+
+interface Clinician {
+  id: string;
+  name: string;
+  specialty: string;
+  services: string[];
+  photo_url: string | null;
 }
 
 interface Slot {
   time: string;
   display: string;
   available: boolean;
+  staff_ids?: string[];
+}
+
+/** Same rule as the server: clinicians who list the treatment, else generalists. */
+function cliniciansFor(clinicians: Clinician[], treatment: string): Clinician[] {
+  const wanted = treatment.trim().toLowerCase();
+  const specialists = clinicians.filter((c) => c.services.some((s) => s.trim().toLowerCase() === wanted));
+  return specialists.length > 0 ? specialists : clinicians.filter((c) => c.services.length === 0);
+}
+
+/** YYYY-MM-DD in the browser's local calendar (toISOString() would shift to UTC). */
+function localDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 type Step = "info" | "date" | "time" | "details" | "confirm" | "success";
@@ -45,6 +67,7 @@ export default function PublicBookingPage() {
   // Booking flow
   const [step, setStep] = useState<Step>("info");
   const [selectedTreatment, setSelectedTreatment] = useState("");
+  const [selectedStaff, setSelectedStaff] = useState(""); // "" = any available clinician
   const [selectedDate, setSelectedDate] = useState("");
   const [selectedTime, setSelectedTime] = useState("");
   const [slots, setSlots] = useState<Slot[]>([]);
@@ -87,7 +110,10 @@ export default function PublicBookingPage() {
   async function fetchSlots(dateStr: string) {
     setLoadingSlots(true);
     try {
-      const res = await fetch(`${API}/public/book/${slug}/availability?date=${dateStr}`);
+      const query = new URLSearchParams({ date: dateStr });
+      if (selectedTreatment) query.set("treatment", selectedTreatment);
+      if (selectedStaff) query.set("staff_id", selectedStaff);
+      const res = await fetch(`${API}/public/book/${slug}/availability?${query.toString()}`);
       const data = await res.json();
       setSlots(data.slots || []);
     } catch {
@@ -114,6 +140,7 @@ export default function PublicBookingPage() {
           treatment: selectedTreatment,
           date: selectedDate,
           time: selectedTime,
+          staff_id: selectedStaff || undefined,
           source: "Online Booking",
           utm_source: urlParams.get("utm_source") || undefined,
           utm_campaign: urlParams.get("utm_campaign") || undefined,
@@ -125,7 +152,14 @@ export default function PublicBookingPage() {
         setStep("success");
         trackBookingCompleted(slug, selectedTreatment);
       } else {
-        setError(data.detail || "Booking failed. Please try again.");
+        setError(typeof data.detail === "string" ? data.detail : "Booking failed. Please try again.");
+        if (res.status === 409) {
+          // Someone else just took this slot (or the doctor is now unavailable):
+          // refresh times and send the patient back to pick another.
+          setSelectedTime("");
+          fetchSlots(selectedDate);
+          setStep("date");
+        }
       }
     } catch {
       setError("Something went wrong. Please try again.");
@@ -143,10 +177,10 @@ export default function PublicBookingPage() {
       d.setDate(weekStart.getDate() + i);
       dates.push({
         date: d,
-        dateStr: d.toISOString().split("T")[0],
+        dateStr: localDateStr(d),
         dayName: d.toLocaleDateString("en-IN", { weekday: "short" }),
         dayNum: d.getDate(),
-        isToday: d.toISOString().split("T")[0] === today.toISOString().split("T")[0],
+        isToday: localDateStr(d) === localDateStr(today),
         isPast: d < today,
       });
     }
@@ -174,6 +208,16 @@ export default function PublicBookingPage() {
   }
 
   if (!doctor) return null;
+
+  const clinicians = doctor.clinicians ?? [];
+  const hasClinicians = clinicians.length > 0;
+  // Clinics without clinician records keep the old Sunday-closed rule; with
+  // clinicians, each doctor's own weekly schedule decides (server returns no slots).
+  const closedSundays = !hasClinicians;
+  const treatmentClinicians = cliniciansFor(clinicians, selectedTreatment);
+  const providerLabel = !hasClinicians
+    ? doctor.doctor_name
+    : clinicians.find((c) => c.id === selectedStaff)?.name ?? "the first available doctor";
 
   return (
     <div className="min-h-screen bg-[#FAFAF8]">
@@ -216,7 +260,7 @@ export default function PublicBookingPage() {
                 {doctor.services.map((s) => (
                   <button
                     key={s}
-                    onClick={() => setSelectedTreatment(s)}
+                    onClick={() => { setSelectedTreatment(s); setSelectedStaff(""); }}
                     className={`px-3 py-3 rounded-xl text-sm font-medium text-left transition border ${
                       selectedTreatment === s
                         ? "bg-emerald-50 border-emerald-300 text-emerald-700"
@@ -229,9 +273,43 @@ export default function PublicBookingPage() {
               </div>
             </div>
 
+            {hasClinicians && selectedTreatment && (
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-2">Choose your doctor</label>
+                {treatmentClinicians.length === 0 ? (
+                  <p className="text-sm text-slate-500">No doctor currently offers this treatment online. Please call the clinic.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {[{ id: "", name: "Any available doctor", specialty: `First free slot for ${selectedTreatment}` }, ...treatmentClinicians].map((c) => (
+                      <button
+                        key={c.id || "any"}
+                        onClick={() => setSelectedStaff(c.id)}
+                        className={`w-full px-3 py-2.5 rounded-xl text-sm text-left transition border flex items-center gap-2 ${
+                          selectedStaff === c.id
+                            ? "bg-emerald-50 border-emerald-300 text-emerald-700"
+                            : "bg-white border-slate-200 text-slate-700 hover:border-emerald-200"
+                        }`}
+                      >
+                        <Stethoscope className="w-4 h-4 shrink-0" />
+                        <span className="font-medium">{c.name}</span>
+                        <span className="text-xs text-slate-400">{c.specialty}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
-              onClick={() => { trackTreatmentSelected(selectedTreatment, slug); setStep("date"); }}
-              disabled={!selectedTreatment}
+              onClick={() => {
+                trackTreatmentSelected(selectedTreatment, slug);
+                setSelectedDate("");
+                setSelectedTime("");
+                setSlots([]);
+                setError("");
+                setStep("date");
+              }}
+              disabled={!selectedTreatment || (hasClinicians && treatmentClinicians.length === 0)}
               className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition disabled:opacity-50 flex items-center justify-center gap-2"
             >
               Choose Date <ArrowRight className="w-4 h-4" />
@@ -248,8 +326,14 @@ export default function PublicBookingPage() {
 
             <div>
               <h2 className="text-xl font-bold text-slate-900">Pick a date & time</h2>
-              <p className="text-sm text-slate-500 mt-0.5">{selectedTreatment} with {doctor.doctor_name}</p>
+              <p className="text-sm text-slate-500 mt-0.5">{selectedTreatment} with {providerLabel}</p>
             </div>
+
+            {error && (
+              <div role="alert" className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm">
+                {error}
+              </div>
+            )}
 
             {/* Week calendar */}
             <div className="bg-white rounded-xl border border-slate-200 p-4">
@@ -276,19 +360,19 @@ export default function PublicBookingPage() {
                   <button
                     key={d.dateStr}
                     onClick={() => {
-                      if (!d.isPast && d.date.getDay() !== 0) {
+                      if (!d.isPast && !(closedSundays && d.date.getDay() === 0)) {
                         setSelectedDate(d.dateStr);
                         setSelectedTime("");
                         fetchSlots(d.dateStr);
                       }
                     }}
-                    disabled={d.isPast || d.date.getDay() === 0}
+                    disabled={d.isPast || (closedSundays && d.date.getDay() === 0)}
                     className={`flex flex-col items-center py-2 rounded-lg text-xs transition ${
                       selectedDate === d.dateStr
                         ? "bg-emerald-500 text-white"
                         : d.isToday
                         ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                        : d.isPast || d.date.getDay() === 0
+                        : d.isPast || (closedSundays && d.date.getDay() === 0)
                         ? "text-slate-300 cursor-not-allowed"
                         : "text-slate-700 hover:bg-slate-50"
                     }`}
@@ -317,7 +401,7 @@ export default function PublicBookingPage() {
                     {slots.filter((s) => s.available).map((s) => (
                       <button
                         key={s.time}
-                        onClick={() => { setSelectedTime(s.time); trackSlotSelected(s.time, slug); }}
+                        onClick={() => { setSelectedTime(s.time); setError(""); trackSlotSelected(s.time, slug); }}
                         className={`py-2.5 rounded-lg text-sm font-medium transition border ${
                           selectedTime === s.time
                             ? "bg-emerald-500 text-white border-emerald-500"
