@@ -119,6 +119,7 @@ export default function SettingsPage() {
     city: "",
     state: "",
     pincode: "",
+    whatsapp_number: "",
   });
 
   useEffect(() => {
@@ -248,6 +249,7 @@ export default function SettingsPage() {
                   city: doctor?.city || "",
                   state: doctor?.state || "",
                   pincode: doctor?.pincode || "",
+                  whatsapp_number: doctor?.whatsapp_number || "",
                 });
                 setEditingProfile(true);
               }}
@@ -268,9 +270,14 @@ export default function SettingsPage() {
                 onClick={async () => {
                   setSavingProfile(true);
                   try {
-                    const updated = await updateProfile(profileForm);
+                    const updated = await updateProfile({
+                      ...profileForm,
+                      whatsapp_number: profileForm.whatsapp_number.trim() || undefined,
+                    });
                     setDoctor(updated);
                     setEditingProfile(false);
+                    setWaCheck(null);
+                    await refreshIntegrationStatus();
                     setStatusMessage({ text: "Profile updated successfully!", type: "success" });
                   } catch (err: unknown) {
                     const msg = err instanceof Error ? err.message : "Failed to update profile";
@@ -297,6 +304,7 @@ export default function SettingsPage() {
             <EditField label="City" value={profileForm.city} onChange={(v) => setProfileForm({ ...profileForm, city: v })} />
             <EditField label="State" value={profileForm.state} onChange={(v) => setProfileForm({ ...profileForm, state: v })} />
             <EditField label="Pincode" value={profileForm.pincode} onChange={(v) => setProfileForm({ ...profileForm, pincode: v })} />
+            <EditField label="Clinic WhatsApp Business Number" value={profileForm.whatsapp_number} onChange={(v) => setProfileForm({ ...profileForm, whatsapp_number: v })} placeholder="With country code, e.g. +91 98765 43210" />
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">

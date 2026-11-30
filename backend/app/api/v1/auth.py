@@ -184,6 +184,9 @@ async def update_profile(
     if not update_data:
         raise HTTPException(status_code=400, detail="No fields to update.")
 
+    if "whatsapp_number" in update_data and update_data["whatsapp_number"] != doctor.whatsapp_number:
+        # A new number must pass "Check connection" again before the badge is green.
+        doctor.whatsapp_verified = False
     for field_name, value in update_data.items():
         setattr(doctor, field_name, value)
 
