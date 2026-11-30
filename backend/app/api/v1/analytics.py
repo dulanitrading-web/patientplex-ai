@@ -20,7 +20,7 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 @router.get("/dashboard")
 async def dashboard_summary(
     days: int = Query(30, ge=1, le=365, description="Number of days to analyze"),
-    period: str = Query("30d", description="Preset period: 7d, 14d, 30d, 90d, 365d, today, this_week, this_month"),
+    period: str | None = Query(None, description="Preset period: 7d, 14d, 30d, 90d, 365d, today, this_week, this_month. Overrides days when given."),
     db: AsyncSession = Depends(get_db),
     doctor: Doctor = Depends(get_current_doctor),
 ):
@@ -36,7 +36,8 @@ async def dashboard_summary(
         "today": 1, "7d": 7, "14d": 14, "30d": 30,
         "90d": 90, "365d": 365, "this_week": 7, "this_month": 30,
     }
-    effective_days = period_map.get(period, days)
+    # Previously period defaulted to "30d", so ?days=N was always ignored.
+    effective_days = period_map.get(period, days) if period else days
 
     service = AnalyticsService(db)
     return await service.get_dashboard_summary(doctor.id, effective_days)

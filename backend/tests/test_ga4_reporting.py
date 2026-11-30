@@ -404,6 +404,18 @@ async def test_network_error_is_provider_error(ga4_env, clock):
     assert result["reason"] == "network_error"
 
 
+async def test_date_range_reaches_every_ga4_request(ga4_env, clock):
+    ga4_env(GA4_PROPERTY_ID=PROPERTY_ID, GA4_SERVICE_ACCOUNT_JSON=SA_JSON)
+    fake = FakeGoogle()
+    svc = make_service(fake)
+    r7 = await svc.get_report(date_range="7daysAgo")
+    r90 = await svc.get_report(date_range="90daysAgo")
+    assert (r7["period"], r90["period"]) == ("7daysAgo", "90daysAgo")
+    for call, start in zip(fake.data_calls, ("7daysAgo", "90daysAgo")):
+        for sub in json.loads(call.content)["requests"]:
+            assert sub["dateRanges"] == [{"startDate": start, "endDate": "today"}]
+
+
 # ─── Real empty data ───
 
 async def test_empty_data_is_ok_with_real_zeros(ga4_env, clock):
