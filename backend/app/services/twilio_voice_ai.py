@@ -1,21 +1,25 @@
 """
 Twilio Voice AI Agent — Handles incoming calls with an AI voice receptionist.
 
-Uses Twilio <Gather> + OpenAI to create a conversational phone experience:
+Uses Twilio <Gather> + the shared AI provider service (app.services.ai,
+selected by AI_PROVIDER) to create a conversational phone experience:
 1. Answer with a greeting
 2. Listen to caller's speech
 3. AI generates a response
 4. Speak the response using Twilio <Say>
 5. Loop until booking is complete or caller hangs up
+
+Not currently wired to a route: /api/v1/calls uses AIReceptionist.
 """
 
 import logging
 import os
 from typing import Dict, Optional
 
+from app.services import ai
+
 logger = logging.getLogger(__name__)
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
 
@@ -36,21 +40,13 @@ Location: {location}
 
 
 class TwilioVoiceAI:
-    """AI-powered voice receptionist using Twilio + OpenAI."""
+    """AI-powered voice receptionist using Twilio + the shared AI service."""
 
     def __init__(self):
-        self.openai_client = None
         self.twilio_client = None
         self._initialize()
 
     def _initialize(self):
-        if OPENAI_API_KEY:
-            try:
-                from openai import AsyncOpenAI
-                self.openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY)
-            except (ImportError, Exception) as e:
-                logger.error(f"OpenAI init failed: {e}")
-
         if TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN:
             try:
                 from twilio.rest import Client
@@ -163,7 +159,7 @@ class TwilioVoiceAI:
         conversation_history: Optional[list] = None,
     ) -> str:
         """Generate AI reply for voice conversation."""
-        if not self.openai_client:
+        if not ai.configured():
             return self._fallback_voice_reply(caller_speech)
 
         system = VOICE_SYSTEM_PROMPT.format(
@@ -181,25 +177,18 @@ class TwilioVoiceAI:
             "- Keep responses to 2-3 sentences max (this is a phone call)\n"
         )
 
-        messages = [{"role": "system", "content": system}]
-        if conversation_history:
-            for msg in conversation_history[-4:]:
-                messages.append({
-                    "role": "user" if msg["from"] == "caller" else "assistant",
-                    "content": msg["text"],
-                })
-        messages.append({"role": "user", "content": caller_speech})
+        history = [
+            {
+                "role": "user" if msg.get("from") == "caller" else "assistant",
+                "content": msg.get("text", ""),
+            }
+            for msg in (conversation_history or [])[-4:]
+        ]
 
         try:
-            response = await self.openai_client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=messages,
-                max_tokens=150,  # Short for voice
-                temperature=0.7,
-            )
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            logger.error(f"Voice AI failed: {e}")
+            return await ai.generate_text(system, caller_speech, history=history)
+        except ai.AIProviderError as e:
+            logger.error("Voice AI failed: kind=%s", e.kind)
             return self._fallback_voice_reply(caller_speech)
 
     def _fallback_voice_reply(self, speech: str) -> str:

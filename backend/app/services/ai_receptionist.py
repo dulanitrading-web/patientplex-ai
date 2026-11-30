@@ -19,11 +19,9 @@ import uuid
 from datetime import datetime, date as date_type, time as time_type, timedelta, timezone
 from enum import Enum
 
-import httpx
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.models.conversation import (
     Appointment,
     AppointmentStatus,
@@ -31,6 +29,7 @@ from app.models.conversation import (
     ConversationStatus,
 )
 from app.models.doctor import Doctor
+from app.services import ai
 from app.services.google_calendar import GoogleCalendarService
 from app.services.whatsapp import whatsapp_service
 
@@ -306,6 +305,7 @@ class AIReceptionist:
                 incoming_message, intent, is_urgent, conversation, patient_phone
             )
             total_usage["fallback"] = True
+            total_usage["source"] = "rule_based_template"
 
         # Save assistant response to conversation history with metadata
         conversation.messages = conversation.messages + [
@@ -501,13 +501,12 @@ class AIReceptionist:
             if stop_reason == "tool_use":
                 # Process tool calls
                 tool_results = []
-                assistant_content = []
+                # Echo every block back unchanged: current Claude models return
+                # thinking blocks that must be preserved across tool-use turns.
+                assistant_content = list(content_blocks)
 
                 for block in content_blocks:
-                    if block["type"] == "text":
-                        assistant_content.append(block)
-                    elif block["type"] == "tool_use":
-                        assistant_content.append(block)
+                    if block.get("type") == "tool_use":
                         result = await self._execute_tool(
                             block["name"], block.get("input", {}),
                             conversation, patient_phone,
@@ -524,10 +523,17 @@ class AIReceptionist:
             else:
                 # Final text response
                 text_parts = [b["text"] for b in content_blocks if b.get("type") == "text"]
-                response_text = " ".join(text_parts) if text_parts else "How can I help you today?"
+                response_text = " ".join(text_parts).strip()
+                if not response_text:
+                    # No model text (e.g. max_tokens hit while thinking): use the
+                    # labelled rule-based path instead of inventing a reply.
+                    logger.warning("Receptionist model returned no text (stop_reason=%s)", stop_reason)
+                    return _CLAUDE_FALLBACK_MARKER, total_usage
+                total_usage["source"] = "ai"
                 return response_text, total_usage
 
-        return "I'd be happy to help you book an appointment. What treatment are you interested in?", total_usage
+        logger.warning("Receptionist tool loop exceeded %d iterations", max_iterations)
+        return _CLAUDE_FALLBACK_MARKER, total_usage
 
     async def _call_claude_api(self, system_prompt: str, messages: list[dict]) -> dict | None:
         """Make a request to an AI API — tries free LLM first, then Claude.
@@ -538,41 +544,31 @@ class AIReceptionist:
         3. None → triggers rule-based fallback
         """
         # Try free LLM first (Groq, Together, Ollama, etc.)
-        if settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL:
+        if ai.free_llm_configured():
             result = await self._call_free_llm(system_prompt, messages)
             if result is not None:
                 return result
-            logger.warning("Free LLM failed, falling through to Claude API")
+            logger.warning("Free LLM failed, falling through to Anthropic")
 
-        # Try Claude API
-        if not settings.CLAUDE_API_KEY:
-            logger.warning("No AI API key set (CLAUDE_API_KEY or FREE_LLM_API_KEY) — using fallback")
+        if not ai.anthropic_api_key():
+            logger.warning(
+                "No receptionist AI key set (FREE_LLM_API_KEY/FREE_LLM_BASE_URL or "
+                "ANTHROPIC_API_KEY/CLAUDE_API_KEY) — using rule-based fallback"
+            )
             return None
 
+        # Thinking counts toward max_tokens on current Claude models; reply
+        # length is constrained by the system prompt, not by this limit.
         payload = {
-            "model": "claude-sonnet-4-20250514",
-            "max_tokens": 300,
+            "max_tokens": 2048,
             "system": system_prompt,
             "tools": CLAUDE_TOOLS,
             "messages": messages,
         }
-
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(
-                    "https://api.anthropic.com/v1/messages",
-                    json=payload,
-                    headers={
-                        "x-api-key": settings.CLAUDE_API_KEY,
-                        "anthropic-version": "2023-06-01",
-                        "content-type": "application/json",
-                    },
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                return resp.json()
-        except httpx.HTTPError as exc:
-            logger.error("Claude API call failed: %s", exc)
+            return await ai.anthropic_messages(payload)
+        except ai.AIProviderError as exc:
+            logger.error("Anthropic receptionist call failed: kind=%s status=%s", exc.kind, exc.status_code)
             return None
 
     async def _call_free_llm(self, system_prompt: str, messages: list[dict]) -> dict | None:
@@ -611,30 +607,23 @@ class AIReceptionist:
                 },
             })
 
+        # Reasoning models (e.g. gpt-oss) spend part of this budget on reasoning.
         payload = {
-            "model": settings.FREE_LLM_MODEL,
             "messages": oai_messages,
-            "max_tokens": 400,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "tools": oai_tools,
             "tool_choice": "auto",
         }
 
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(
-                    f"{settings.FREE_LLM_BASE_URL.rstrip('/')}/chat/completions",
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {settings.FREE_LLM_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await ai.openai_compatible_chat(payload)
+        except ai.AIProviderError as exc:
+            logger.error("Free LLM receptionist call failed: kind=%s status=%s", exc.kind, exc.status_code)
+            return None
 
-            choice = data.get("choices", [{}])[0]
+        try:
+            choice = (data.get("choices") or [{}])[0]
             message = choice.get("message", {})
             finish_reason = choice.get("finish_reason", "stop")
 
@@ -678,8 +667,8 @@ class AIReceptionist:
                     "output_tokens": usage.get("completion_tokens", 0),
                 },
             }
-        except Exception as exc:
-            logger.error("Free LLM API call failed: %s", exc)
+        except (AttributeError, IndexError, KeyError, TypeError) as exc:
+            logger.error("Free LLM returned an unusable response: %s", type(exc).__name__)
             return None
 
     async def _execute_tool(
@@ -702,8 +691,9 @@ class AIReceptionist:
             else:
                 return f"Unknown tool: {tool_name}"
         except Exception as exc:
-            logger.error("Tool execution failed (%s): %s", tool_name, exc)
-            return f"Tool error: {str(exc)}"
+            # Exception text can carry SQL parameters (patient data); log the class only.
+            logger.error("Tool execution failed (%s): %s", tool_name, type(exc).__name__)
+            return "Tool error: the action could not be completed. Offer to escalate to clinic staff."
 
     async def _handle_escalate_to_human(
         self, tool_input: dict, conversation: Conversation
@@ -729,11 +719,11 @@ class AIReceptionist:
                     message=notification_message,
                 )
             except Exception as exc:
-                logger.error("Failed to notify doctor about escalation: %s", exc)
+                logger.error("Failed to notify doctor about escalation: %s", type(exc).__name__)
 
         logger.info(
-            "Conversation %s escalated to human. Reason: %s",
-            conversation.id, reason,
+            "Conversation %s escalated to human",
+            conversation.id,
         )
         return json.dumps({
             "escalated": True,
@@ -764,7 +754,7 @@ class AIReceptionist:
                 "count": len(slots),
             })
         except Exception as exc:
-            logger.error("Failed to fetch slots: %s", exc)
+            logger.error("Failed to fetch slots: %s", type(exc).__name__)
             # Trigger escalation instead of showing hardcoded fallback slots
             await self._handle_escalate_to_human(
                 {"reason": "Calendar service unavailable while checking slots"},
@@ -810,7 +800,7 @@ class AIReceptionist:
             )
             google_event_id = result.get("event_id")
         except Exception as exc:
-            logger.warning("Calendar booking failed (will create record anyway): %s", exc)
+            logger.warning("Calendar booking failed (will create record anyway): %s", type(exc).__name__)
 
         # Create appointment record
         from datetime import date as date_type, time as time_type
