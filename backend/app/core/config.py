@@ -107,6 +107,7 @@ class Settings(BaseSettings):
     # Google Ads API (requires ADS_ENABLED=true + developer token approval)
     GOOGLE_ADS_DEVELOPER_TOKEN: str = ""
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: str = ""
+    GOOGLE_ADS_WEBHOOK_SECRET: str = ""  # Shared secret for /webhooks/google-ads (x-webhook-secret header)
 
     # Meta Marketing API
     META_ACCESS_TOKEN: str = ""

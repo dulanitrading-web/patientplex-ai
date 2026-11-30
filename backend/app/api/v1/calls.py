@@ -7,6 +7,7 @@ These endpoints receive webhooks from the voice provider when:
 """
 
 import asyncio
+import hmac
 import logging
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -52,13 +53,26 @@ def _is_duplicate_call_status(call_sid: str) -> bool:
 router = APIRouter(prefix="/calls", tags=["calls"])
 
 
+def _mask_phone(phone: str | None) -> str:
+    """Keep only the last 4 digits of a phone number for logs."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    return f"***{digits[-4:]}" if digits else "-"
+
+
+def _unsigned_webhooks_allowed(provider: str) -> bool:
+    """Missing webhook credentials are tolerated only in local development."""
+    if settings.ENVIRONMENT == "development":
+        logger.warning("%s webhook credential not set — skipping verification (development only)", provider)
+        return True
+    logger.error("%s webhook credential not set — rejecting webhook", provider)
+    raise HTTPException(status_code=503, detail="Webhook verification not configured")
+
+
 async def verify_twilio_signature(request: Request) -> None:
     """Validate that the request genuinely came from Twilio."""
     auth_token = settings.TWILIO_AUTH_TOKEN
     if not auth_token:
-        logger.warning(
-            "TWILIO_AUTH_TOKEN is empty — skipping webhook signature verification (dev mode)"
-        )
+        _unsigned_webhooks_allowed("Twilio")
         return
 
     validator = RequestValidator(auth_token)
@@ -89,7 +103,7 @@ async def handle_incoming_call(
     called = form.get("To", "")
     call_sid = form.get("CallSid", "")
 
-    logger.info("Incoming call: %s → %s (SID: %s)", caller, called, call_sid)
+    logger.info("Incoming call: %s → %s (SID: %s)", _mask_phone(caller), called, call_sid)
 
     handler = CallHandler(db)
     call_log = await handler.handle_inbound_call(
@@ -145,7 +159,7 @@ async def handle_call_status(
     return {"status": "ok"}
 
 
-@router.post("/status/recording")
+@router.post("/status/recording", dependencies=[Depends(verify_twilio_signature)])
 async def handle_recording_ready(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -188,7 +202,7 @@ async def handle_incoming_sms(
     if not sender or not body:
         return Response(content="<Response></Response>", media_type="application/xml")
 
-    logger.info("Incoming SMS from %s to %s: %s", sender, to_number, body[:50])
+    logger.info("Incoming SMS from %s to %s (%d chars)", _mask_phone(sender), to_number, len(body))
 
     # Find the doctor this number belongs to
     # Match on twilio_phone_number first (exact match), then whatsapp/phone
@@ -244,21 +258,22 @@ async def handle_incoming_sms(
 async def verify_exotel_signature(request: Request) -> None:
     """Validate that the request came from Exotel.
 
-    Checks:
-    1. CALL_PROVIDER must be 'exotel'
-    2. If EXOTEL_WEBHOOK_SECRET is configured, verifies it via query param or header
+    Exotel passthru/status callbacks carry no HMAC, so a shared secret is
+    configured in the callback URL (?secret=) or the x-exotel-secret header.
+    Fails closed outside development when EXOTEL_WEBHOOK_SECRET is unset.
     """
     if settings.CALL_PROVIDER != "exotel":
         raise HTTPException(status_code=403, detail="Exotel provider not configured")
-    # Verify webhook secret if configured
-    webhook_secret = getattr(settings, 'EXOTEL_WEBHOOK_SECRET', '') or ''
-    if webhook_secret:
-        provided_secret = request.query_params.get('secret', '') or request.headers.get('x-exotel-secret', '')
-        if provided_secret != webhook_secret:
-            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    webhook_secret = settings.EXOTEL_WEBHOOK_SECRET
+    if not webhook_secret:
+        _unsigned_webhooks_allowed("Exotel")
+        return
+    provided = request.headers.get("x-exotel-secret", "") or request.query_params.get("secret", "")
+    if not hmac.compare_digest(provided.encode(), webhook_secret.encode()):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
-@router.post("/exotel/incoming")
+@router.post("/exotel/incoming", dependencies=[Depends(verify_exotel_signature)])
 @limiter.limit("30/minute")
 async def handle_exotel_incoming_call(
     request: Request,
@@ -277,7 +292,7 @@ async def handle_exotel_incoming_call(
 
     logger.info(
         "Exotel incoming call: %s → %s (SID: %s)",
-        parsed["caller"], parsed["called"], parsed["call_sid"],
+        _mask_phone(parsed["caller"]), parsed["called"], parsed["call_sid"],
     )
 
     handler = CallHandler(db)
@@ -313,7 +328,7 @@ async def handle_exotel_incoming_call(
     return response
 
 
-@router.post("/exotel/status")
+@router.post("/exotel/status", dependencies=[Depends(verify_exotel_signature)])
 @limiter.limit("60/minute")
 async def handle_exotel_call_status(
     request: Request,
