@@ -1,30 +1,46 @@
 """Analytics Aggregation Service — powers the PatientPlex AI dashboard.
 
-Computes real-time and historical metrics from conversion events,
-campaign data, and appointment records. Every dashboard widget
-gets its data from this service.
+Every figure is computed from rows stored for one clinic (doctor_id). Two
+kinds of data are kept apart and labelled:
 
-Key metrics:
-- Patient Acquisition Cost (CAC) by channel, treatment, and time
-- Full-funnel conversion rates and drop-off analysis
-- Channel performance comparison (Google vs Meta vs WhatsApp vs Organic)
-- Treatment-level revenue and ROI
-- Hourly engagement patterns for bid optimization
+- PatientPlex-recorded outcomes, filtered by a clinic-timezone reporting
+  period (see app.services.reporting_period):
+    * CRM leads        — patients rows created in the period
+    * booked           — appointments scheduled in the period
+    * attended visits  — those appointments with status ATTENDED
+    * recorded revenue — appointments.revenue_amount on attended visits (INR)
+- Ad-platform counters (spend, impressions, clicks, conversions) synced from
+  Google/Meta onto each campaign row. They are cumulative per campaign and
+  have no per-day history, so they are always reported as lifetime totals
+  ("scope": "lifetime") and never divided by period counts. Spend is stored
+  in INR (not paise).
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, case, cast, func, Float as SAFloat, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.call_log import ConversionEvent, ConversionStage
-from app.models.campaign import Campaign, CampaignStatus, AdPlatform
-from app.models.conversation import Appointment, AppointmentStatus, Conversation
-from app.models.doctor import Doctor
+from app.models.campaign import AdPlatform, Campaign, CampaignStatus
+from app.models.conversation import Appointment, AppointmentStatus
+from app.models.patient import Patient
+from app.services.reporting_period import (
+    ReportingPeriod,
+    as_utc,
+    clinic_tz,
+    local_hour,
+    reporting_period,
+)
 
 logger = logging.getLogger(__name__)
+
+LIFETIME_NOTE = (
+    "Ad-platform counters are cumulative per campaign as last synced from "
+    "Google/Meta; they cannot be filtered by date."
+)
 
 
 class AnalyticsService:
@@ -39,194 +55,194 @@ class AnalyticsService:
 
     async def get_dashboard_summary(self, doctor_id: UUID, days: int = 30) -> dict:
         """Top-level dashboard metrics with period-over-period comparison."""
-        now = datetime.now(timezone.utc)
-        current_start = now - timedelta(days=days)
-        previous_start = current_start - timedelta(days=days)
+        period = reporting_period(days)
+        previous = period.previous()
 
-        current = await self._period_metrics(doctor_id, current_start, now)
-        previous = await self._period_metrics(doctor_id, previous_start, current_start)
+        current = await self._period_metrics(doctor_id, period)
+        prior = await self._period_metrics(doctor_id, previous)
+        ad_platform = await self._ad_platform_lifetime(doctor_id)
 
-        def pct_change(curr: float, prev: float) -> float | None:
-            if prev == 0:
+        def pct_change(curr: float | None, prev: float | None) -> float | None:
+            if curr is None or prev is None or prev == 0:
                 return None
             return round((curr - prev) / prev * 100, 1)
 
+        metrics = {
+            **current,
+            # Lifetime ad-platform counters (see ad_platform.scope), kept under
+            # the historical keys for existing consumers.
+            "total_spend": ad_platform["spend"],
+            "total_impressions": ad_platform["impressions"],
+            "total_clicks": ad_platform["clicks"],
+            "total_conversions": ad_platform["conversions"],
+            "ctr": ad_platform["ctr"],
+            "conversion_rate": ad_platform["conversion_rate"],
+            # Lifetime spend divided by a period count is not a real ratio.
+            "cost_per_booking": None,
+            "cost_per_attended": None,
+            "roi_percent": None,
+        }
+
         return {
-            "period_days": days,
-            "metrics": current,
-            "previous_period": previous,
+            **period.as_dict(),
+            "metrics": metrics,
+            "previous_period": {**prior, **previous.as_dict()},
+            "ad_platform": ad_platform,
             "changes": {
-                "spend": pct_change(current["total_spend"], previous["total_spend"]),
-                "impressions": pct_change(current["total_impressions"], previous["total_impressions"]),
-                "clicks": pct_change(current["total_clicks"], previous["total_clicks"]),
-                "bookings": pct_change(current["total_bookings"], previous["total_bookings"]),
-                "attended": pct_change(current["total_attended"], previous["total_attended"]),
-                "revenue": pct_change(current["revenue"], previous["revenue"]),
-                "cac": pct_change(current["cost_per_attended"], previous["cost_per_attended"]),
+                "leads": pct_change(current["crm_leads"], prior["crm_leads"]),
+                "bookings": pct_change(current["total_bookings"], prior["total_bookings"]),
+                "attended": pct_change(current["total_attended"], prior["total_attended"]),
+                "revenue": pct_change(current["revenue"], prior["revenue"]),
+                # Ad counters have no history, so there is no prior period.
+                "spend": None,
+                "impressions": None,
+                "clicks": None,
+                "cac": None,
             },
         }
 
-    async def _period_metrics(self, doctor_id: UUID, start: datetime, end: datetime) -> dict:
-        """Compute core metrics for a time window."""
-        # Campaign metrics
-        camp_result = await self.db.execute(
+    async def _ad_platform_lifetime(self, doctor_id: UUID) -> dict:
+        """Cumulative ad-platform counters as last synced (INR)."""
+        result = await self.db.execute(
             select(
                 func.coalesce(func.sum(Campaign.spend), 0).label("spend"),
                 func.coalesce(func.sum(Campaign.impressions), 0).label("impressions"),
                 func.coalesce(func.sum(Campaign.clicks), 0).label("clicks"),
                 func.coalesce(func.sum(Campaign.conversions), 0).label("conversions"),
-            ).where(
+                func.count(Campaign.id).label("campaigns"),
+            ).where(Campaign.doctor_id == doctor_id)
+        )
+        row = result.one()
+        synced = await self.db.execute(
+            select(Campaign.last_synced_at).where(
+                and_(Campaign.doctor_id == doctor_id, Campaign.last_synced_at.isnot(None))
+            )
+        )
+        sync_times = [as_utc(t) for t in synced.scalars().all() if t is not None]
+        return {
+            "scope": "lifetime",
+            "source": "ad_platform",
+            "note": LIFETIME_NOTE,
+            "campaigns": int(row.campaigns),
+            "spend": round(float(row.spend), 2),
+            "impressions": int(row.impressions),
+            "clicks": int(row.clicks),
+            "conversions": int(row.conversions),
+            "ctr": round(row.clicks / row.impressions, 4) if row.impressions else None,
+            "conversion_rate": round(row.conversions / row.clicks, 4) if row.clicks else None,
+            "last_synced_at": max(sync_times).isoformat() if sync_times else None,
+        }
+
+    async def _period_metrics(self, doctor_id: UUID, period: ReportingPeriod) -> dict:
+        """PatientPlex-recorded outcomes inside one clinic-timezone window."""
+        lead_result = await self.db.execute(
+            select(func.count(Patient.id)).where(
                 and_(
-                    Campaign.doctor_id == doctor_id,
-                    Campaign.updated_at >= start,
-                    Campaign.updated_at < end,
+                    Patient.doctor_id == doctor_id,
+                    Patient.created_at >= period.start_utc,
+                    Patient.created_at < period.end_utc,
                 )
             )
         )
-        camp = camp_result.one()
+        crm_leads = lead_result.scalar() or 0
 
-        # Bookings in period
-        booking_result = await self.db.execute(
-            select(func.count(Appointment.id)).where(
-                and_(
-                    Appointment.doctor_id == doctor_id,
-                    Appointment.created_at >= start,
-                    Appointment.created_at < end,
-                )
-            )
-        )
-        total_bookings = booking_result.scalar() or 0
-
-        # Attended appointments
-        attended_result = await self.db.execute(
-            select(func.count(Appointment.id)).where(
-                and_(
-                    Appointment.doctor_id == doctor_id,
-                    Appointment.status == AppointmentStatus.ATTENDED,
-                    Appointment.created_at >= start,
-                    Appointment.created_at < end,
-                )
-            )
-        )
-        total_attended = attended_result.scalar() or 0
-
-        # Revenue from treatment-accepted events
-        rev_result = await self.db.execute(
-            select(func.coalesce(func.sum(ConversionEvent.revenue_inr), 0)).where(
-                and_(
-                    ConversionEvent.doctor_id == doctor_id,
-                    ConversionEvent.stage == ConversionStage.TREATMENT_ACCEPTED,
-                    ConversionEvent.timestamp >= start,
-                    ConversionEvent.timestamp < end,
-                )
-            )
-        )
-        revenue = rev_result.scalar() or 0
-
-        spend_inr = camp.spend / 100  # paise → rupees
-        ctr = camp.clicks / camp.impressions if camp.impressions > 0 else 0
-        conv_rate = camp.conversions / camp.clicks if camp.clicks > 0 else 0
-        cost_per_booking = spend_inr / total_bookings if total_bookings > 0 else 0
-        cost_per_attended = spend_inr / total_attended if total_attended > 0 else 0
-        roi = ((revenue - spend_inr) / spend_inr * 100) if spend_inr > 0 else 0
+        appts = await self._appointments_in(doctor_id, period)
+        attended = [a for a in appts if a.status == AppointmentStatus.ATTENDED]
+        with_revenue = [a for a in attended if a.revenue_amount is not None]
 
         return {
-            "total_spend": round(spend_inr, 2),
-            "total_impressions": camp.impressions,
-            "total_clicks": camp.clicks,
-            "total_conversions": camp.conversions,
-            "total_bookings": total_bookings,
-            "total_attended": total_attended,
-            "ctr": round(ctr, 4),
-            "conversion_rate": round(conv_rate, 4),
-            "cost_per_booking": round(cost_per_booking, 2),
-            "cost_per_attended": round(cost_per_attended, 2),
-            "revenue": round(revenue, 2),
-            "roi_percent": round(roi, 1),
+            "crm_leads": crm_leads,
+            "total_bookings": len(appts),
+            "total_attended": len(attended),
+            "revenue": round(sum(a.revenue_amount for a in with_revenue), 2),
+            "revenue_recorded_count": len(with_revenue),
+            "attended_without_revenue": len(attended) - len(with_revenue),
         }
+
+    async def _appointments_in(self, doctor_id: UUID, period: ReportingPeriod):
+        result = await self.db.execute(
+            select(
+                Appointment.status,
+                Appointment.treatment,
+                Appointment.revenue_amount,
+                Appointment.appointment_date,
+            ).where(
+                and_(
+                    Appointment.doctor_id == doctor_id,
+                    Appointment.appointment_date >= period.start_date,
+                    Appointment.appointment_date <= period.end_date,
+                )
+            )
+        )
+        return result.all()
 
     # ──────────────────────────────────────────────────────
     # Channel performance
     # ──────────────────────────────────────────────────────
 
     async def get_channel_performance(self, doctor_id: UUID, days: int = 30) -> dict:
-        """Break down performance by acquisition channel."""
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        """Tracked conversion events per source channel, plus lifetime ad spend.
 
-        # Conversion events by channel
+        Channel attribution comes only from the source_channel recorded on
+        each ConversionEvent; nothing is estimated.
+        """
+        period = reporting_period(days)
+
         result = await self.db.execute(
             select(
                 ConversionEvent.source_channel,
                 ConversionEvent.stage,
                 func.count(ConversionEvent.id).label("count"),
-                func.coalesce(func.sum(ConversionEvent.revenue_inr), 0).label("revenue"),
             ).where(
                 and_(
                     ConversionEvent.doctor_id == doctor_id,
-                    ConversionEvent.timestamp >= since,
+                    ConversionEvent.timestamp >= period.start_utc,
+                    ConversionEvent.timestamp < period.end_utc,
                 )
             ).group_by(ConversionEvent.source_channel, ConversionEvent.stage)
         )
         rows = result.all()
 
-        # Campaign spend by platform
         spend_result = await self.db.execute(
             select(
                 Campaign.platform,
                 func.coalesce(func.sum(Campaign.spend), 0).label("spend"),
-                func.coalesce(func.sum(Campaign.clicks), 0).label("clicks"),
-            ).where(
-                and_(
-                    Campaign.doctor_id == doctor_id,
-                    Campaign.status.in_([CampaignStatus.ACTIVE, CampaignStatus.COMPLETED]),
-                )
-            ).group_by(Campaign.platform)
+            ).where(Campaign.doctor_id == doctor_id).group_by(Campaign.platform)
         )
         spend_rows = spend_result.all()
 
-        # Build channel summary
+        def empty() -> dict:
+            return {"clicks": 0, "bookings": 0, "attended": 0, "lifetime_spend": 0.0}
+
         channels: dict[str, dict] = {}
         for row in rows:
-            ch = row.source_channel
-            if ch not in channels:
-                channels[ch] = {"clicks": 0, "bookings": 0, "attended": 0, "revenue": 0, "spend": 0}
+            ch = channels.setdefault(row.source_channel, empty())
             if row.stage == ConversionStage.AD_CLICK:
-                channels[ch]["clicks"] += row.count
+                ch["clicks"] += row.count
             elif row.stage == ConversionStage.BOOKING_CONFIRMED:
-                channels[ch]["bookings"] += row.count
+                ch["bookings"] += row.count
             elif row.stage == ConversionStage.PATIENT_ATTENDED:
-                channels[ch]["attended"] += row.count
-            elif row.stage == ConversionStage.TREATMENT_ACCEPTED:
-                channels[ch]["revenue"] += row.revenue
+                ch["attended"] += row.count
 
-        # Map platform spend to channels
-        platform_to_channel = {
-            AdPlatform.GOOGLE: "google_ads",
-            AdPlatform.META: "meta_ads",
-        }
+        platform_to_channel = {AdPlatform.GOOGLE: "google_ads", AdPlatform.META: "meta_ads"}
         for row in spend_rows:
-            ch = platform_to_channel.get(row.platform, "other")
-            if ch not in channels:
-                channels[ch] = {"clicks": 0, "bookings": 0, "attended": 0, "revenue": 0, "spend": 0}
-            channels[ch]["spend"] = row.spend / 100
+            name = platform_to_channel.get(row.platform, row.platform.value.lower())
+            channels.setdefault(name, empty())["lifetime_spend"] += round(float(row.spend), 2)
 
-        # Compute derived metrics
-        for ch, data in channels.items():
-            data["cost_per_booking"] = round(data["spend"] / data["bookings"], 2) if data["bookings"] > 0 else 0
-            data["cost_per_attended"] = round(data["spend"] / data["attended"], 2) if data["attended"] > 0 else 0
-            data["roi_percent"] = (
-                round((data["revenue"] - data["spend"]) / data["spend"] * 100, 1)
-                if data["spend"] > 0 else 0
-            )
-
-        return {"period_days": days, "channels": channels}
+        return {
+            **period.as_dict(),
+            "source": "conversion_events",
+            "spend_scope": "lifetime",
+            "note": LIFETIME_NOTE,
+            "channels": channels,
+        }
 
     # ──────────────────────────────────────────────────────
     # Campaign performance
     # ──────────────────────────────────────────────────────
 
     async def get_campaign_performance(self, doctor_id: UUID, days: int = 30) -> dict:
-        """Per-campaign metrics with quality scores and recommendations."""
+        """Per-campaign lifetime metrics with quality scores and recommendations."""
         result = await self.db.execute(
             select(Campaign).where(Campaign.doctor_id == doctor_id).order_by(Campaign.created_at.desc())
         )
@@ -234,18 +250,16 @@ class AnalyticsService:
 
         campaign_data = []
         for c in campaigns:
-            spend_inr = c.spend / 100
+            spend_inr = float(c.spend or 0)
             ctr = c.clicks / c.impressions if c.impressions > 0 else 0
-            conv_rate = c.conversions / c.clicks if c.clicks > 0 else 0
 
-            # Quality score: weighted combination of CTR, conversion rate, CPA efficiency
             quality = self._compute_quality_score(c)
             recommendation = self._get_campaign_recommendation(c, quality)
 
-            # Count bookings from this campaign
             booking_result = await self.db.execute(
                 select(func.count(ConversionEvent.id)).where(
                     and_(
+                        ConversionEvent.doctor_id == doctor_id,
                         ConversionEvent.campaign_id == c.id,
                         ConversionEvent.stage == ConversionStage.BOOKING_CONFIRMED,
                     )
@@ -266,13 +280,13 @@ class AnalyticsService:
                 "conversions": c.conversions,
                 "cost_per_conversion": round(c.cost_per_conversion, 2),
                 "bookings": bookings,
-                "cost_per_booking": round(spend_inr / bookings, 2) if bookings > 0 else 0,
+                "cost_per_booking": round(spend_inr / bookings, 2) if bookings > 0 else None,
                 "quality_score": quality,
                 "recommendation": recommendation,
-                "last_synced": c.last_synced_at.isoformat() if c.last_synced_at else None,
+                "last_synced": as_utc(c.last_synced_at).isoformat() if c.last_synced_at else None,
             })
 
-        return {"period_days": days, "campaigns": campaign_data}
+        return {"period_days": days, "scope": "lifetime", "note": LIFETIME_NOTE, "campaigns": campaign_data}
 
     def _compute_quality_score(self, campaign: Campaign) -> int:
         """Compute a 1-10 quality score for a campaign."""
@@ -330,45 +344,39 @@ class AnalyticsService:
     # ──────────────────────────────────────────────────────
 
     async def get_hourly_performance(self, doctor_id: UUID, days: int = 7) -> dict:
-        """Hour-by-hour engagement patterns."""
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        """Hour-by-hour engagement patterns in the clinic's local time."""
+        period = reporting_period(days)
+        key = {
+            ConversionStage.AD_CLICK: "clicks",
+            ConversionStage.WHATSAPP_STARTED: "whatsapp_starts",
+            ConversionStage.BOOKING_CONFIRMED: "bookings",
+        }
 
         result = await self.db.execute(
-            select(
-                func.extract("hour", ConversionEvent.timestamp).label("hour"),
-                ConversionEvent.stage,
-                func.count(ConversionEvent.id).label("count"),
-            ).where(
+            select(ConversionEvent.timestamp, ConversionEvent.stage).where(
                 and_(
                     ConversionEvent.doctor_id == doctor_id,
-                    ConversionEvent.timestamp >= since,
+                    ConversionEvent.timestamp >= period.start_utc,
+                    ConversionEvent.timestamp < period.end_utc,
+                    ConversionEvent.stage.in_(list(key)),
                 )
-            ).group_by("hour", ConversionEvent.stage)
+            )
         )
-        rows = result.all()
 
         hourly: dict[int, dict] = {h: {"clicks": 0, "whatsapp_starts": 0, "bookings": 0} for h in range(24)}
+        for ts, stage in result.all():
+            hourly[local_hour(ts)][key[stage]] += 1
 
-        for row in rows:
-            h = int(row.hour)
-            if row.stage == ConversionStage.AD_CLICK:
-                hourly[h]["clicks"] += row.count
-            elif row.stage == ConversionStage.WHATSAPP_STARTED:
-                hourly[h]["whatsapp_starts"] += row.count
-            elif row.stage == ConversionStage.BOOKING_CONFIRMED:
-                hourly[h]["bookings"] += row.count
-
-        # Find peak and dead hours
         sorted_by_clicks = sorted(hourly.items(), key=lambda x: x[1]["clicks"], reverse=True)
         peak_hours = [h for h, _ in sorted_by_clicks[:5] if sorted_by_clicks[0][1]["clicks"] > 0]
         dead_hours = [h for h, data in hourly.items() if data["clicks"] == 0 and data["bookings"] == 0]
 
         return {
-            "period_days": days,
+            **period.as_dict(),
             "hourly": hourly,
             "peak_hours": peak_hours,
             "dead_hours": dead_hours,
-            "note": "Hours are in UTC — add 5:30 for IST",
+            "note": f"Hours are clinic local time ({clinic_tz()})",
         }
 
     # ──────────────────────────────────────────────────────
@@ -376,105 +384,84 @@ class AnalyticsService:
     # ──────────────────────────────────────────────────────
 
     async def get_treatment_analytics(self, doctor_id: UUID, days: int = 30) -> dict:
-        """Which treatments drive the most revenue and which cost the most to acquire."""
-        since = datetime.now(timezone.utc) - timedelta(days=days)
-
-        result = await self.db.execute(
-            select(
-                ConversionEvent.treatment,
-                ConversionEvent.stage,
-                func.count(ConversionEvent.id).label("count"),
-                func.coalesce(func.sum(ConversionEvent.revenue_inr), 0).label("revenue"),
-            ).where(
-                and_(
-                    ConversionEvent.doctor_id == doctor_id,
-                    ConversionEvent.treatment.isnot(None),
-                    ConversionEvent.timestamp >= since,
-                )
-            ).group_by(ConversionEvent.treatment, ConversionEvent.stage)
-        )
-        rows = result.all()
+        """Bookings, attended visits and recorded revenue per treatment."""
+        period = reporting_period(days)
+        appts = await self._appointments_in(doctor_id, period)
 
         treatments: dict[str, dict] = {}
-        for row in rows:
-            t = row.treatment
-            if t not in treatments:
-                treatments[t] = {"bookings": 0, "attended": 0, "revenue": 0}
-            if row.stage == ConversionStage.BOOKING_CONFIRMED:
-                treatments[t]["bookings"] += row.count
-            elif row.stage == ConversionStage.PATIENT_ATTENDED:
-                treatments[t]["attended"] += row.count
-            elif row.stage == ConversionStage.TREATMENT_ACCEPTED:
-                treatments[t]["revenue"] += row.revenue
+        for a in appts:
+            t = treatments.setdefault(
+                a.treatment, {"bookings": 0, "attended": 0, "revenue": 0.0, "revenue_count": 0}
+            )
+            t["bookings"] += 1
+            if a.status == AppointmentStatus.ATTENDED:
+                t["attended"] += 1
+                if a.revenue_amount is not None:
+                    t["revenue"] += a.revenue_amount
+                    t["revenue_count"] += 1
 
-        # Compute per-treatment metrics
         treatment_list = []
         for name, data in treatments.items():
-            avg_value = data["revenue"] / data["attended"] if data["attended"] > 0 else 0
             treatment_list.append({
                 "treatment": name,
                 "bookings": data["bookings"],
                 "attended": data["attended"],
-                "show_rate": round(data["attended"] / data["bookings"] * 100, 1) if data["bookings"] > 0 else 0,
+                "show_rate": round(data["attended"] / data["bookings"] * 100, 1) if data["bookings"] else None,
                 "revenue_inr": round(data["revenue"], 2),
-                "avg_treatment_value": round(avg_value, 2),
+                "revenue_recorded_count": data["revenue_count"],
+                "avg_treatment_value": (
+                    round(data["revenue"] / data["revenue_count"], 2) if data["revenue_count"] else None
+                ),
             })
 
         treatment_list.sort(key=lambda x: x["revenue_inr"], reverse=True)
-        return {"period_days": days, "treatments": treatment_list}
+        return {**period.as_dict(), "source": "appointments", "treatments": treatment_list}
 
     # ──────────────────────────────────────────────────────
     # Patient Acquisition Cost (CAC)
     # ──────────────────────────────────────────────────────
 
     async def get_patient_acquisition_cost(self, doctor_id: UUID, days: int = 30) -> dict:
-        """The key metric — how much it costs to get a patient seated in the chair."""
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        """Lifetime ad spend per lifetime attended visit, plus a weekly attended trend.
 
-        # Total spend
+        Spend has no per-day history, so CAC is only computed against lifetime
+        attended visits; it is never divided by a period count.
+        """
+        period = reporting_period(days)
+
         spend_result = await self.db.execute(
             select(func.coalesce(func.sum(Campaign.spend), 0)).where(
                 and_(Campaign.doctor_id == doctor_id, Campaign.status != CampaignStatus.DRAFT)
             )
         )
-        total_spend_paise = spend_result.scalar() or 0
-        total_spend = total_spend_paise / 100
+        total_spend = float(spend_result.scalar() or 0)
 
-        # Total attended patients
         attended_result = await self.db.execute(
             select(func.count(Appointment.id)).where(
                 and_(
                     Appointment.doctor_id == doctor_id,
                     Appointment.status == AppointmentStatus.ATTENDED,
-                    Appointment.created_at >= since,
+                    Appointment.appointment_date <= period.end_date,
                 )
             )
         )
-        total_attended = attended_result.scalar() or 0
+        lifetime_attended = attended_result.scalar() or 0
 
-        overall_cac = total_spend / total_attended if total_attended > 0 else 0
-
-        # CAC by channel
         channel_result = await self.db.execute(
-            select(
-                Campaign.platform,
-                func.sum(Campaign.spend).label("spend"),
-            ).where(
+            select(Campaign.platform, func.sum(Campaign.spend).label("spend")).where(
                 and_(Campaign.doctor_id == doctor_id, Campaign.status != CampaignStatus.DRAFT)
             ).group_by(Campaign.platform)
         )
 
         cac_by_channel = {}
         for row in channel_result.all():
-            ch_spend = (row.spend or 0) / 100
-            # Get attended count per channel from conversion events
+            ch_spend = float(row.spend or 0)
             ch_attended = await self.db.execute(
                 select(func.count(ConversionEvent.id)).where(
                     and_(
                         ConversionEvent.doctor_id == doctor_id,
                         ConversionEvent.stage == ConversionStage.PATIENT_ATTENDED,
                         ConversionEvent.source_channel == row.platform.value.lower() + "_ads",
-                        ConversionEvent.timestamp >= since,
                     )
                 )
             )
@@ -482,35 +469,31 @@ class AnalyticsService:
             cac_by_channel[row.platform.value] = {
                 "spend": round(ch_spend, 2),
                 "attended": ch_att,
-                "cac": round(ch_spend / ch_att, 2) if ch_att > 0 else 0,
+                "cac": round(ch_spend / ch_att, 2) if ch_att > 0 else None,
             }
 
-        # Weekly CAC trend
+        # Weekly attended trend inside the period (clinic-local dates).
+        appts = await self._appointments_in(doctor_id, period)
         weekly_trend = []
-        for week in range(min(days // 7, 8)):
-            week_end = since + timedelta(weeks=week + 1)
-            week_start = since + timedelta(weeks=week)
-            week_attended = await self.db.execute(
-                select(func.count(Appointment.id)).where(
-                    and_(
-                        Appointment.doctor_id == doctor_id,
-                        Appointment.status == AppointmentStatus.ATTENDED,
-                        Appointment.created_at >= week_start,
-                        Appointment.created_at < week_end,
-                    )
-                )
-            )
-            wa = week_attended.scalar() or 0
+        week_start = period.start_date
+        while week_start <= period.end_date:
+            week_end = min(week_start + timedelta(days=6), period.end_date)
             weekly_trend.append({
-                "week_start": week_start.date().isoformat(),
-                "attended": wa,
+                "week_start": week_start.isoformat(),
+                "attended": sum(
+                    1 for a in appts
+                    if a.status == AppointmentStatus.ATTENDED and week_start <= a.appointment_date <= week_end
+                ),
             })
+            week_start = week_end + timedelta(days=1)
 
         return {
-            "period_days": days,
-            "overall_cac": round(overall_cac, 2),
+            **period.as_dict(),
+            "scope": "lifetime",
+            "note": LIFETIME_NOTE,
+            "overall_cac": round(total_spend / lifetime_attended, 2) if lifetime_attended else None,
             "total_spend": round(total_spend, 2),
-            "total_attended": total_attended,
+            "total_attended": lifetime_attended,
             "by_channel": cac_by_channel,
             "weekly_trend": weekly_trend,
         }
@@ -521,7 +504,7 @@ class AnalyticsService:
 
     async def get_funnel_drop_off(self, doctor_id: UUID, days: int = 30) -> dict:
         """Identify where patients are dropping off in the acquisition funnel."""
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        period = reporting_period(days)
 
         result = await self.db.execute(
             select(
@@ -530,7 +513,8 @@ class AnalyticsService:
             ).where(
                 and_(
                     ConversionEvent.doctor_id == doctor_id,
-                    ConversionEvent.timestamp >= since,
+                    ConversionEvent.timestamp >= period.start_utc,
+                    ConversionEvent.timestamp < period.end_utc,
                 )
             ).group_by(ConversionEvent.stage)
         )
@@ -566,7 +550,6 @@ class AnalyticsService:
             if drop_rate > biggest_leak["drop_rate"] and i > 0:
                 biggest_leak = {"stage": label, "drop_rate": drop_rate}
 
-        # Generate recommendation for biggest leak
         leak_recommendations = {
             "Landing Page": "Improve landing page load speed and messaging clarity. Add stronger CTAs.",
             "WhatsApp Started": "Reduce friction in WhatsApp opt-in. Use clearer CTA buttons on landing page.",
@@ -578,7 +561,7 @@ class AnalyticsService:
         }
 
         return {
-            "period_days": days,
+            **period.as_dict(),
             "funnel": funnel,
             "biggest_leak": biggest_leak,
             "recommendation": leak_recommendations.get(
