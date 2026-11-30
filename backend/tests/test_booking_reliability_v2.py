@@ -23,7 +23,9 @@ def test_unavailable_slot_does_not_create_booking():
 
 
 def test_connected_calendar_failure_does_not_invent_slots():
-    engine = BookingEngine(AsyncMock())
+    db = AsyncMock()
+    db.execute.return_value = MagicMock()  # no clinician records -> clinic calendar
+    engine = BookingEngine(db)
     engine.calendar.get_available_slots = AsyncMock(side_effect=RuntimeError("offline"))
     doctor = MagicMock(id=uuid4(), google_calendar_connected=True)
     response = asyncio.run(engine.check_availability(doctor, "2030-01-01"))

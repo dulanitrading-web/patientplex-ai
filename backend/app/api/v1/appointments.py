@@ -7,19 +7,26 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.v1.auth import get_current_doctor
 from app.db.session import get_db
 from app.models.clinic_staff import ClinicStaff
 from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
-from app.services.reporting_period import clinic_today, reporting_period
+from app.services.reporting_period import reporting_period
 from app.services.patient_records import (
     apply_outcome_to_patient,
     normalize_phone,
     transition_allowed,
     upsert_patient,
+)
+from app.services.booking_engine import BookingEngine
+from app.services.scheduling import (
+    SLOT_TAKEN_MESSAGE, clinic_today, clinician_display_name, eligible_clinicians,
+    is_slot_conflict, list_clinicians, lock_schedule, pick_clinician, slot_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -84,32 +91,39 @@ async def book_appointment(
 
     practitioner = None
     duration_minutes = 30
+    start_minutes = appt_time.hour * 60 + appt_time.minute
+    clinicians = await list_clinicians(db, doctor.id)
+    engine = BookingEngine(db)
     if body.staff_id:
-        practitioner = await db.scalar(select(ClinicStaff).where(
-            ClinicStaff.id == body.staff_id,
-            ClinicStaff.doctor_id == doctor.id,
-            ClinicStaff.is_active.is_(True),
-        ).with_for_update())
+        practitioner = next((s for s in clinicians if s.id == body.staff_id), None)
         if practitioner is None:
             raise HTTPException(status_code=404, detail="Practitioner is unavailable at this clinic")
-        offered_services = {service.strip().casefold() for service in (practitioner.services or [])}
-        if body.treatment.strip().casefold() not in offered_services:
+        if practitioner not in eligible_clinicians(clinicians, body.treatment):
             raise HTTPException(status_code=422, detail="This practitioner does not offer the selected treatment")
+    elif clinicians:
+        # Multi-clinician clinic: route the treatment to a clinician who provides it.
+        candidates = eligible_clinicians(clinicians, body.treatment)
+        if not candidates:
+            raise HTTPException(status_code=422, detail=f"No practitioner at this clinic provides {body.treatment}")
+        # Front desk may record walk-ins after the fact, so past times are allowed.
+        practitioner = await pick_clinician(
+            db, candidates, body.date, start_minutes, allow_past=True,
+        ) or candidates[0]  # none free: validated below so the error says why
 
-        duration_minutes = practitioner.slot_duration_minutes
-        start = datetime.combine(body.date, appt_time)
-        end = start + timedelta(minutes=duration_minutes)
-        existing = await db.scalars(select(Appointment).where(
-            Appointment.doctor_id == doctor.id,
-            Appointment.staff_id == practitioner.id,
-            Appointment.appointment_date.between(body.date - timedelta(days=1), end.date()),
-            Appointment.status != AppointmentStatus.CANCELLED,
-        ))
-        for booking in existing:
-            booked_start = datetime.combine(booking.appointment_date, booking.appointment_time)
-            booked_end = booked_start + timedelta(minutes=booking.duration_minutes)
-            if start < booked_end and booked_start < end:
+    if practitioner is not None:
+        busy = await engine.clinician_external_busy(doctor, practitioner, body.date.isoformat())
+        if busy is None:
+            raise HTTPException(status_code=503, detail="Could not verify the practitioner's calendar")
+        # Serialize per practitioner (Postgres advisory lock); the partial unique
+        # index on (staff_id, date, time) is the hard guarantee.
+        await lock_schedule(db, practitioner.id)
+        problem = await slot_error(db, practitioner, body.date, start_minutes, extra_busy=busy, allow_past=True)
+        if problem:
+            code, message = problem
+            if code == "slot_taken":
                 raise HTTPException(status_code=409, detail="This practitioner already has an overlapping appointment")
+            raise HTTPException(status_code=409 if code == "time_off" else 400, detail=message)
+        duration_minutes = practitioner.slot_duration_minutes
 
     appointment = Appointment(
         doctor_id=doctor.id,
@@ -123,10 +137,17 @@ async def book_appointment(
         notes=body.notes,
         source=body.source,
         patient_email=body.patient_email,
-        staff_id=body.staff_id,
+        staff_id=practitioner.id if practitioner else None,
+        calendar_sync_status="pending" if doctor.google_calendar_connected else "not_applicable",
     )
     db.add(appointment)
-    await db.flush()
+    try:
+        await db.flush()
+    except Exception as exc:
+        await db.rollback()
+        if is_slot_conflict(exc):
+            raise HTTPException(status_code=409, detail=SLOT_TAKEN_MESSAGE)
+        raise
 
     # Link the booking to the clinic's patient record (creates it for walk-ins,
     # reuses the lead captured from an ad/website form).
@@ -144,7 +165,17 @@ async def book_appointment(
     except Exception as exc:
         logger.warning("Booking conversion tracking failed: %s", type(exc).__name__)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        if is_slot_conflict(exc):
+            raise HTTPException(status_code=409, detail=SLOT_TAKEN_MESSAGE)
+        raise
+
+    # Google Calendar sync — never fails the booking; the outcome is stored in
+    # calendar_sync_status and shown on the dashboard (retry via /bookings/{id}/calendar-sync).
+    await engine.sync_calendar(doctor, appointment, practitioner)
 
     # Send email confirmation (non-blocking — don't fail the booking)
     email_status = "not_requested"
@@ -174,7 +205,7 @@ async def book_appointment(
 
     return {
         "message": "Appointment booked",
-        "appointment": _serialize_appointment(appointment),
+        "appointment": _serialize_appointment(appointment, practitioner),
         "email_status": email_status,
         "email_error": email_error,
     }
@@ -191,7 +222,7 @@ async def list_appointments(
     db: AsyncSession = Depends(get_db),
 ):
     """List the doctor's appointments with optional date and status filters."""
-    query = select(Appointment).where(Appointment.doctor_id == doctor.id)
+    query = select(Appointment).options(selectinload(Appointment.staff)).where(Appointment.doctor_id == doctor.id)
 
     if date_from:
         query = query.where(Appointment.appointment_date >= date_from)
@@ -220,7 +251,7 @@ async def today_appointments(
     """Get all of today's appointments (today in the clinic's timezone)."""
     today = clinic_today()
     result = await db.execute(
-        select(Appointment).where(
+        select(Appointment).options(selectinload(Appointment.staff)).where(
             and_(
                 Appointment.doctor_id == doctor.id,
                 Appointment.appointment_date == today,
@@ -329,7 +360,7 @@ async def get_appointment(
 ):
     """Get a single appointment's details."""
     result = await db.execute(
-        select(Appointment).where(
+        select(Appointment).options(selectinload(Appointment.staff)).where(
             and_(Appointment.id == appointment_id, Appointment.doctor_id == doctor.id)
         )
     )
@@ -348,7 +379,7 @@ async def update_appointment_status(
 ):
     """Update an appointment's status (ATTENDED, NO_SHOW, CANCELLED)."""
     result = await db.execute(
-        select(Appointment).where(
+        select(Appointment).options(selectinload(Appointment.staff)).where(
             and_(Appointment.id == appointment_id, Appointment.doctor_id == doctor.id)
         )
     )
@@ -406,6 +437,12 @@ async def update_appointment_status(
             logger.warning("Outcome conversion tracking failed: %s", type(exc).__name__)
     await db.commit()
 
+    if body.status == AppointmentStatus.CANCELLED and appointment.google_event_id:
+        # Free the practitioner's Google Calendar too; failure is recorded
+        # (calendar_sync_status=delete_failed) rather than blocking the cancel.
+        await BookingEngine(db).delete_calendar_event(doctor, appointment, appointment.staff)
+        await db.commit()
+
     return {"message": f"Appointment marked as {body.status.value}", "appointment": _serialize_appointment(appointment)}
 
 
@@ -458,7 +495,12 @@ async def send_feedback_request(
         raise HTTPException(status_code=502, detail="Feedback provider unavailable")
 
 
-def _serialize_appointment(a: Appointment) -> dict:
+def _serialize_appointment(a: Appointment, staff: ClinicStaff | None = None) -> dict:
+    # Only use an already-loaded relationship: a lazy load here would do
+    # implicit IO on the async session (MissingGreenlet).
+    if staff is None:
+        loaded = sa_inspect(a).attrs.staff.loaded_value
+        staff = loaded if isinstance(loaded, ClinicStaff) else None
     return {
         "id": str(a.id),
         "patient_name": a.patient_name,
@@ -478,6 +520,8 @@ def _serialize_appointment(a: Appointment) -> dict:
         "treatment_done": getattr(a, "treatment_done", None),
         "patient_email": getattr(a, "patient_email", None),
         "staff_id": str(a.staff_id) if getattr(a, "staff_id", None) else None,
-        "staff_name": a.staff.full_name if getattr(a, "staff", None) and a.staff else None,
+        "staff_name": staff.full_name if staff else None,
+        "practitioner": clinician_display_name(staff) if staff else None,
+        "calendar_sync_status": a.calendar_sync_status,
         "created_at": a.created_at.isoformat(),
     }

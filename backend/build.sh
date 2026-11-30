@@ -232,6 +232,34 @@ if cur.fetchone() != (True,):
     sys.exit('clinic_staff.role must use staff_role_enum')
 print('  ✓ clinic_staff.role schema verified')
 
+# Migration 013: Per-clinician scheduling
+cur.execute('ALTER TABLE clinic_staff ADD COLUMN IF NOT EXISTS time_off JSONB')
+print('  ✓ clinic_staff.time_off — OK')
+cur.execute('ALTER TABLE appointments ADD COLUMN IF NOT EXISTS calendar_sync_status VARCHAR(20)')
+print('  ✓ appointments.calendar_sync_status — OK')
+# One active booking per clinician per start time. Existing duplicates would make
+# CREATE UNIQUE INDEX fail the deploy, so report them and skip until resolved.
+cur.execute("""
+    SELECT COUNT(*) FROM (
+        SELECT 1 FROM appointments
+        WHERE staff_id IS NOT NULL AND status IN ('CONFIRMED', 'REMINDED')
+        GROUP BY staff_id, appointment_date, appointment_time
+        HAVING COUNT(*) > 1
+    ) dupes
+""")
+duplicate_slots = cur.fetchone()[0]
+if duplicate_slots:
+    print(f'  ! WARNING: {duplicate_slots} clinician slot(s) are double-booked; '
+          'uq_appointments_staff_active_slot NOT created. Reschedule or cancel the '
+          'duplicates and redeploy.')
+else:
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_appointments_staff_active_slot
+        ON appointments (staff_id, appointment_date, appointment_time)
+        WHERE staff_id IS NOT NULL AND status IN ('CONFIRMED', 'REMINDED')
+    """)
+    print('  ✓ index uq_appointments_staff_active_slot — OK')
+
 conn.commit()
 cur.close()
 conn.close()

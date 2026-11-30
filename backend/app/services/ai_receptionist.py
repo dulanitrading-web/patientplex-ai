@@ -188,7 +188,11 @@ CLAUDE_TOOLS = [
                 "date": {
                     "type": "string",
                     "description": "Date to check in YYYY-MM-DD format. Use today's date if the patient says 'today', tomorrow's if they say 'tomorrow'.",
-                }
+                },
+                "treatment": {
+                    "type": "string",
+                    "description": "Treatment the patient wants (e.g. Braces, Smile Design), so slots come from the doctor who provides it.",
+                },
             },
             "required": ["date"],
         },
@@ -816,9 +820,22 @@ class AIReceptionist:
             return "Please specify a date to check."
 
         try:
-            slots = await self.calendar_service.get_available_slots(
-                str(self.doctor.id), date_str, self.db
-            )
+            from app.services.scheduling import list_clinicians
+
+            if await list_clinicians(self.db, self.doctor.id):
+                # Multi-clinician clinic: only offer times when a clinician who
+                # provides the treatment is free (same rules the booking enforces).
+                from app.services.booking_engine import BookingEngine
+
+                availability = await BookingEngine(self.db).check_availability(
+                    self.doctor, date_str,
+                    treatment=tool_input.get("treatment") or conversation.treatment_interest,
+                )
+                slots = availability["slots"]
+            else:
+                slots = await self.calendar_service.get_available_slots(
+                    str(self.doctor.id), date_str, self.db
+                )
             self._available_slots = slots
             if not slots:
                 return json.dumps({

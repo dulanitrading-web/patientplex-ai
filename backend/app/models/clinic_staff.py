@@ -72,6 +72,12 @@ class ClinicStaff(Base):
         "saturday": {"start": "09:00", "end": "14:00"},
     })
 
+    # Time off / leave — blocks that remove availability.
+    # Format: [{"start_date": "2026-12-24", "end_date": "2026-12-26",
+    #           "start_time": "13:00", "end_time": "17:00", "reason": "Conference"}]
+    # end_date defaults to start_date; omitting start_time/end_time blocks whole days.
+    time_off: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
     # Slot duration in minutes (may differ by staff)
     slot_duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
 
