@@ -122,6 +122,7 @@ class Settings(BaseSettings):
     GA4_MEASUREMENT_ID: str = ""      # G-XXXXXXXXXX
     GA4_API_SECRET: str = ""          # Measurement Protocol API secret
     GA4_PROPERTY_ID: str = ""         # GA4 property ID for Data API reporting
+    GA4_OAUTH_TOKEN: str = ""        # OAuth access token for GA4 Data API
 
     # Email (appointment confirmations, reminders, digests)
     # Supports SMTP (Gmail, Zoho, any SMTP) or Resend API
