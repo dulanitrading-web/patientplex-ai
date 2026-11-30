@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { motion, useInView } from "framer-motion";
 import {
@@ -24,12 +24,9 @@ import {
   Circle,
   Users,
   TrendingUp,
-  Phone,
-  Star,
   RefreshCw,
   ChevronDown,
   Sparkles,
-  Target,
   Megaphone,
   UserPlus,
   PhoneCall,
@@ -38,7 +35,6 @@ import {
 } from "lucide-react";
 import {
   getMe,
-  getCampaignOverview,
   getTodayAppointments,
   getAppointmentStats,
   getIntegrationStatus,
@@ -46,10 +42,6 @@ import {
   getAIIntelligence,
   getDashboardSummary,
   getLeadStats,
-  getMetricTrend,
-  getPatientStats,
-
-
 } from "@/lib/api";
 
 /* ================================================================
@@ -64,26 +56,35 @@ interface DoctorProfile {
   onboarding_completed: boolean;
 }
 
-interface CampaignOverview {
-  total_campaigns: number;
-  active_campaigns: number;
-  total_spend: number;
-  total_clicks: number;
-  total_impressions: number;
-  total_conversions: number;
-  avg_cpc: number;
-  avg_ctr: number;
-  cost_per_conversion: number;
+/** Lifetime ad-platform counters as last synced from Google/Meta (INR). */
+interface AdPlatformLifetime {
+  scope: "lifetime";
+  campaigns: number;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  ctr: number | null; // fraction, e.g. 0.033
+  last_synced_at: string | null;
+}
+
+interface DashboardSummary {
+  period_days: number;
+  ad_platform: AdPlatformLifetime;
 }
 
 interface AppointmentStats {
+  period_days: number;
   total_booked: number;
   attended: number;
   no_show: number;
   cancelled: number;
   upcoming: number;
-  attendance_rate: number;
+  attendance_rate: number | null;
   total_revenue: number;
+  revenue_recorded_count: number;
+  attended_without_revenue: number;
+  revenue_available: boolean;
   by_treatment: Record<string, number>;
 }
 
@@ -103,15 +104,28 @@ interface LeadStatsData {
   daily_trend: { date: string; count: number }[];
 }
 
+/** One dashboard data source: never shows a previous period's or failed request's numbers. */
+type Source<T> =
+  | { status: "loading"; data: null }
+  | { status: "ok"; data: T; at: Date }
+  | { status: "error"; data: null; error: string };
+
+const LOADING = { status: "loading", data: null } as const;
+
 type Period = "today" | "7d" | "14d" | "30d" | "90d";
 
 const PERIOD_LABELS: Record<Period, string> = {
   today: "Today",
-  "7d": "7 days",
-  "14d": "14 days",
-  "30d": "30 days",
-  "90d": "90 days",
+  "7d": "Last 7 days",
+  "14d": "Last 14 days",
+  "30d": "Last 30 days",
+  "90d": "Last 90 days",
 };
+
+const PERIOD_DAYS: Record<Period, number> = { today: 1, "7d": 7, "14d": 14, "30d": 30, "90d": 90 };
+
+// Ad counters older than this are flagged as stale.
+const AD_STALE_MS = 24 * 60 * 60 * 1000;
 
 /* ================================================================
    Helpers
@@ -144,7 +158,35 @@ function fmtCurrency(n: number): string {
   if (n >= 10000000) return "₹" + (n / 10000000).toFixed(1) + "Cr";
   if (n >= 100000) return "₹" + (n / 100000).toFixed(1) + "L";
   if (n >= 1000) return "₹" + (n / 1000).toFixed(1) + "K";
-  return "₹" + n.toLocaleString("en-IN");
+  return "₹" + Math.round(n).toLocaleString("en-IN");
+}
+
+function fmtDateTime(iso: string | Date): string {
+  return new Date(iso).toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : "Request failed";
+}
+
+function settle<T>(p: Promise<T>): Promise<Source<T>> {
+  return p.then(
+    (data) => ({ status: "ok" as const, data, at: new Date() }),
+    (err) => ({ status: "error" as const, data: null, error: errorMessage(err) }),
+  );
+}
+
+/** "0" is a real zero; "…" is loading; "—" means the number is not available. */
+function show<T>(src: Source<T>, pick: (d: T) => number | null | undefined, format: (n: number) => string = fmt): string {
+  if (src.status === "loading") return "…";
+  if (src.status === "error") return "—";
+  const v = pick(src.data);
+  return v === null || v === undefined ? "—" : format(v);
 }
 
 /* ================================================================
@@ -153,23 +195,21 @@ function fmtCurrency(n: number): string {
 
 export default function DashboardPage() {
   const [doctor, setDoctor] = useState<DoctorProfile | null>(null);
-  const [campaignOverview, setCampaignOverview] = useState<CampaignOverview | null>(null);
-  const [appointmentStats, setAppointmentStats] = useState<AppointmentStats | null>(null);
-  const [todayAppts, setTodayAppts] = useState<TodayAppointment[]>([]);
+  const [summary, setSummary] = useState<Source<DashboardSummary>>(LOADING);
+  const [appointmentStats, setAppointmentStats] = useState<Source<AppointmentStats>>(LOADING);
+  const [todayAppts, setTodayAppts] = useState<Source<{ appointments: TodayAppointment[] }>>(LOADING);
+  const [leadStats, setLeadStats] = useState<Source<LeadStatsData>>(LOADING);
   const [integrations, setIntegrations] = useState<Record<string, { status: string }> | null>(null);
   const [aiInsights, setAiInsights] = useState<any>(null);
-  const [leadStats, setLeadStats] = useState<LeadStatsData | null>(null);
-  const [patientStats, setPatientStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [launching, setLaunching] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [period, setPeriod] = useState<Period>("30d");
   const [showPeriodMenu, setShowPeriodMenu] = useState(false);
+  const requestSeq = useRef(0);
 
   // Use state + useEffect to avoid hydration mismatch (React error #418).
-  // getGreeting() and getDateString() use `new Date()` which differs between
-  // server render and client hydration.
   const [greeting, setGreeting] = useState("");
   const [dateStr, setDateStr] = useState("");
 
@@ -178,59 +218,57 @@ export default function DashboardPage() {
     setDateStr(getDateString());
   }, []);
 
-  const loadDashboard = useCallback(async (selectedPeriod?: Period) => {
-    const p = selectedPeriod || period;
-    try {
-      const results = await Promise.allSettled([
-        getMe(),
-        getCampaignOverview(),
-        getAppointmentStats(p === "today" ? 1 : p === "7d" ? 7 : p === "14d" ? 14 : p === "90d" ? 90 : 30),
-        getTodayAppointments(),
-        getIntegrationStatus(),
-        getAIIntelligence(),
-        getLeadStats(p).catch(() => null),
-        getPatientStats().catch(() => null),
-      ]);
-      if (results[0].status === "fulfilled") setDoctor(results[0].value);
-      if (results[1].status === "fulfilled") setCampaignOverview(results[1].value);
-      if (results[2].status === "fulfilled") setAppointmentStats(results[2].value);
-      if (results[3].status === "fulfilled") setTodayAppts(results[3].value.appointments || []);
-      if (results[4].status === "fulfilled") setIntegrations(results[4].value);
-      if (results[5].status === "fulfilled") setAiInsights(results[5].value);
-      if (results[6].status === "fulfilled" && results[6].value) setLeadStats(results[6].value);
-      if (results[7].status === "fulfilled" && results[7].value) setPatientStats(results[7].value);
-      setLastUpdated(new Date());
-    } catch {
-      /* use defaults */
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [period]);
+  const loadDashboard = useCallback(async (p: Period) => {
+    const seq = ++requestSeq.current;
+    const [me, sum, appts, today, integ, ai, leads] = await Promise.all([
+      settle(getMe()),
+      settle(getDashboardSummary(p) as Promise<DashboardSummary>),
+      settle(getAppointmentStats(PERIOD_DAYS[p]) as Promise<AppointmentStats>),
+      settle(getTodayAppointments()),
+      settle(getIntegrationStatus()),
+      settle(getAIIntelligence()),
+      settle(getLeadStats(p) as Promise<LeadStatsData>),
+    ]);
+    // A slower response for an older period must not overwrite a newer one.
+    if (seq !== requestSeq.current) return;
+    if (me.status === "ok") setDoctor(me.data);
+    setSummary(sum);
+    setAppointmentStats(appts);
+    setTodayAppts(today);
+    setLeadStats(leads);
+    setIntegrations(integ.status === "ok" ? integ.data : null);
+    setAiInsights(ai.status === "ok" ? ai.data : null);
+    setLastUpdated(new Date());
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
 
   useEffect(() => {
-    loadDashboard();
-    const interval = setInterval(() => loadDashboard(), 90000);
+    loadDashboard(period);
+    const interval = setInterval(() => loadDashboard(period), 90000);
     return () => clearInterval(interval);
-  }, [loadDashboard]);
+  }, [loadDashboard, period]);
 
   function handlePeriodChange(p: Period) {
-    setPeriod(p);
     setShowPeriodMenu(false);
+    if (p === period) return;
+    // Clear period-scoped numbers so the previous range is never shown under the new label.
+    setAppointmentStats(LOADING);
+    setLeadStats(LOADING);
     setRefreshing(true);
-    loadDashboard(p);
+    setPeriod(p);
   }
 
   function handleRefresh() {
     setRefreshing(true);
-    loadDashboard();
+    loadDashboard(period);
   }
 
   async function handleLaunch() {
     setLaunching(true);
     try {
       await launchCampaigns(["GOOGLE", "META"]);
-      await loadDashboard();
+      await loadDashboard(period);
     } finally {
       setLaunching(false);
     }
@@ -260,14 +298,41 @@ export default function DashboardPage() {
     );
   }
 
-  const hasCampaigns = (campaignOverview?.total_campaigns || 0) > 0;
-  const totalLeads = leadStats?.total_leads || campaignOverview?.total_conversions || 0;
-  const totalSpend = campaignOverview?.total_spend || 0;
-  const totalClicks = campaignOverview?.total_clicks || 0;
-  const totalImpressions = campaignOverview?.total_impressions || 0;
-  const totalBooked = appointmentStats?.total_booked || 0;
-  const totalAttended = appointmentStats?.attended || 0;
-  const totalRevenue = appointmentStats?.total_revenue || 0;
+  const periodLabel = PERIOD_LABELS[period];
+  const ad = summary.status === "ok" ? summary.data.ad_platform : null;
+  const hasCampaigns = (ad?.campaigns ?? 0) > 0;
+  const adSyncedAt = ad?.last_synced_at ? new Date(ad.last_synced_at) : null;
+  // eslint-disable-next-line react-hooks/purity
+  const adStale = adSyncedAt !== null && Date.now() - adSyncedAt.getTime() > AD_STALE_MS;
+  const adAsOf = ad
+    ? adSyncedAt
+      ? `All-time · as of ${fmtDateTime(adSyncedAt)}`
+      : hasCampaigns ? "All-time · never synced" : "All-time"
+    : undefined;
+
+  const appts = appointmentStats.status === "ok" ? appointmentStats.data : null;
+  const leads = leadStats.status === "ok" ? leadStats.data : null;
+
+  const failed = [
+    summary.status === "error" && "ad-platform totals",
+    appointmentStats.status === "error" && "appointments",
+    leadStats.status === "error" && "CRM leads",
+    todayAppts.status === "error" && "today's appointments",
+  ].filter(Boolean) as string[];
+
+  // Revenue: real zero vs not recorded vs partially recorded.
+  const revenueValue = appointmentStats.status !== "ok"
+    ? show(appointmentStats, () => null)
+    : appts && !appts.revenue_available
+      ? "—"
+      : fmtCurrency(appts?.total_revenue ?? 0);
+  const revenueSub = appointmentStats.status === "error"
+    ? "Not available"
+    : appts && !appts.revenue_available
+      ? `Not recorded for ${appts.attended} attended visit${appts.attended !== 1 ? "s" : ""}`
+      : appts && appts.attended_without_revenue > 0
+        ? `Partial · ${appts.attended_without_revenue} visit${appts.attended_without_revenue !== 1 ? "s" : ""} without amount`
+        : "From attended visits";
 
   return (
     <div className="space-y-5">
@@ -299,7 +364,7 @@ export default function DashboardPage() {
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 text-sm font-medium text-slate-700 hover:border-slate-300 transition-colors shadow-sm"
             >
               <Clock className="w-3.5 h-3.5 text-slate-400" />
-              {PERIOD_LABELS[period]}
+              {periodLabel}
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
             {showPeriodMenu && (
@@ -329,7 +394,7 @@ export default function DashboardPage() {
             onClick={handleRefresh}
             disabled={refreshing}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 text-sm text-slate-600 hover:border-slate-300 transition-colors shadow-sm disabled:opacity-50"
-            title="Data auto-syncs every 90 seconds"
+            title="Refreshes every 90 seconds"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
           </button>
@@ -343,21 +408,27 @@ export default function DashboardPage() {
         </div>
       </motion.div>
 
-      {/* ── Auto-sync indicator ── */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.2 }}
-        className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50/60 border border-emerald-100 w-fit"
-      >
-        <span className="relative flex h-2 w-2">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-        </span>
-        <span className="text-xs text-emerald-700 font-medium">
-          Auto-sync every 90s · Google Ads every 4hrs · Leads real-time
-        </span>
-      </motion.div>
+      {/* ── Failed requests: never shown as zeros ── */}
+      {failed.length > 0 && (
+        <div role="alert" className="flex items-start gap-3 p-3 rounded-xl border border-red-200 bg-red-50">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
+          <div className="flex-1 text-sm text-red-800">
+            Could not load {failed.join(", ")}. Those figures show “—” until they load.
+          </div>
+          <button onClick={handleRefresh} disabled={refreshing}
+            className="text-xs font-medium text-red-700 underline disabled:opacity-50">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* ── Stale ad data ── */}
+      {adStale && adSyncedAt && (
+        <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-800 w-fit">
+          <Clock className="w-3.5 h-3.5" />
+          Ad-platform figures are as of {fmtDateTime(adSyncedAt)} — the last successful Google/Meta sync.
+        </div>
+      )}
 
       {/* ── Welcome Checklist — shows until setup is complete ── */}
       <WelcomeChecklist
@@ -367,74 +438,72 @@ export default function DashboardPage() {
         launching={launching}
       />
 
-      {/* ── KPI Cards — 6 columns ── */}
+      {/* ── KPI Cards ── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
           {
-            icon: <Eye className="w-4 h-4" />,
-            label: "People Reached",
-            value: totalImpressions > 0 ? fmt(totalImpressions) : "—",
-            change: leadStats?.change_pct,
-            color: "sky" as const,
-            sub: totalImpressions > 0 ? `${((campaignOverview?.avg_ctr ?? 0) * 100).toFixed(1)}% CTR` : "Launch ads to start",
-            sparkData: leadStats?.daily_trend?.map(d => d.count),
-          },
-          {
-            icon: <MousePointerClick className="w-4 h-4" />,
-            label: "Website Visitors",
-            value: totalClicks > 0 ? fmt(totalClicks) : "—",
-            color: "blue" as const,
-            sub: totalClicks > 0 ? `${fmtCurrency(campaignOverview?.avg_cpc ?? 0)} per click` : "No clicks yet",
-          },
-          {
             icon: <UserPlus className="w-4 h-4" />,
-            label: "New Leads",
-            value: totalLeads > 0 ? fmt(totalLeads) : "—",
-            change: leadStats?.change_pct,
+            label: "CRM leads",
+            value: show(leadStats, (d) => d.total_leads),
+            change: leads?.change_pct,
             color: "violet" as const,
-            sub: totalLeads > 0 && totalClicks > 0
-              ? `${Math.round((totalLeads / totalClicks) * 100)}% conversion`
-              : totalLeads > 0
-                ? `${totalLeads} lead${totalLeads !== 1 ? "s" : ""} tracked`
-                : "Leads auto-tracked",
-            sparkData: leadStats?.daily_trend?.map(d => d.count),
+            sub: leadStats.status === "error" ? "Not available" : `Enquiries recorded · ${periodLabel.toLowerCase()}`,
+            sparkData: leads?.daily_trend?.map((d) => d.count),
+            unavailable: leadStats.status === "error",
           },
           {
             icon: <Calendar className="w-4 h-4" />,
-            label: "Appointments",
-            value: totalBooked > 0 ? fmt(totalBooked) : "—",
+            label: "Booked appointments",
+            value: show(appointmentStats, (d) => d.total_booked),
             color: "amber" as const,
-            sub: totalBooked > 0
-              ? `${appointmentStats?.attendance_rate || 0}% attended`
-              : "No bookings yet",
+            sub: appointmentStats.status === "error"
+              ? "Not available"
+              : appts && appts.upcoming > 0
+                ? `${appts.upcoming} upcoming`
+                : `Scheduled · ${periodLabel.toLowerCase()}`,
+            unavailable: appointmentStats.status === "error",
+          },
+          {
+            icon: <CheckCircle2 className="w-4 h-4" />,
+            label: "Attended visits",
+            value: show(appointmentStats, (d) => d.attended),
+            color: "emerald" as const,
+            sub: appointmentStats.status === "error"
+              ? "Not available"
+              : appts?.attendance_rate !== null && appts?.attendance_rate !== undefined
+                ? `${appts.attendance_rate}% of completed visits`
+                : "No completed visits yet",
+            unavailable: appointmentStats.status === "error",
           },
           {
             icon: <IndianRupee className="w-4 h-4" />,
-            label: "Revenue",
-            value: totalRevenue > 0 ? fmtCurrency(totalRevenue) : "—",
+            label: "Recorded revenue",
+            value: revenueValue,
             color: "emerald" as const,
-            sub: totalRevenue > 0 && totalSpend > 0
-              ? `${((totalRevenue / totalSpend) * 100).toFixed(0)}% ROI`
-              : totalSpend > 0
-                ? `${fmtCurrency(totalSpend)} spent`
-                : "Track revenue",
+            sub: revenueSub,
+            unavailable: appointmentStats.status === "error" || (appts !== null && !appts.revenue_available),
           },
           {
-            icon: <Target className="w-4 h-4" />,
-            label: "Cost per Patient",
-            value: totalSpend > 0 && totalAttended > 0
-              ? fmtCurrency(Math.round(totalSpend / totalAttended))
-              : totalSpend > 0 && totalLeads > 0
-                ? fmtCurrency(Math.round(totalSpend / totalLeads))
-                : "—",
-            color: "rose" as const,
-            sub: totalSpend > 0 && totalAttended > 0
-              ? `${totalAttended} patients · ${fmtCurrency(totalSpend)} spend`
-              : totalSpend > 0 && totalLeads > 0
-                ? `per lead · ${totalLeads} leads`
-                : totalSpend === 0 && (totalAttended > 0 || totalLeads > 0)
-                  ? "No ad spend recorded"
-                  : "Needs data",
+            icon: <Eye className="w-4 h-4" />,
+            label: "Ad impressions",
+            value: show(summary, (d) => d.ad_platform.impressions),
+            color: "sky" as const,
+            sub: summary.status === "error" ? "Not available" : adAsOf,
+            unavailable: summary.status === "error",
+            stale: adStale,
+          },
+          {
+            icon: <MousePointerClick className="w-4 h-4" />,
+            label: "Ad clicks",
+            value: show(summary, (d) => d.ad_platform.clicks),
+            color: "blue" as const,
+            sub: summary.status === "error"
+              ? "Not available"
+              : ad?.ctr !== null && ad?.ctr !== undefined
+                ? `${(ad.ctr * 100).toFixed(1)}% CTR · all-time`
+                : adAsOf,
+            unavailable: summary.status === "error",
+            stale: adStale,
           },
         ].map((m, i) => (
           <motion.div
@@ -448,9 +517,9 @@ export default function DashboardPage() {
         ))}
       </div>
 
-      {/* ── Row 2: Funnel + Recent Leads ── */}
+      {/* ── Row 2: Funnel + Ad spend ── */}
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-        {/* Patient Funnel — wider */}
+        {/* Patient Funnel — PatientPlex-recorded, same period */}
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
@@ -461,103 +530,87 @@ export default function DashboardPage() {
             <h3 className="font-semibold text-slate-900 flex items-center gap-2">
               <Activity className="w-4 h-4 text-blue-600" /> Patient Funnel
             </h3>
-            <span className="text-xs text-slate-400 font-medium">{PERIOD_LABELS[period]}</span>
+            <span className="text-xs text-slate-400 font-medium">{periodLabel}</span>
           </div>
 
-          <div className="space-y-3">
-            {(() => {
-              // Use the top-of-funnel value as the denominator.
-              // If impressions are 0, fall back to the highest non-zero stage
-              // so percentages are relative to something real. If nothing exists,
-              // use 0 to show "—" instead of fake rates.
-              const funnelTop = totalImpressions > 0
-                ? totalImpressions
-                : totalClicks > 0
-                  ? totalClicks
-                  : totalLeads > 0
-                    ? totalLeads
-                    : 0;
-              return (
-                <>
-                  <FunnelRow label="Impressions" value={totalImpressions} total={funnelTop} color="bg-sky-500" icon={<Eye className="w-3.5 h-3.5" />} />
-                  <FunnelRow label="Clicks" value={totalClicks} total={funnelTop} color="bg-blue-500" icon={<MousePointerClick className="w-3.5 h-3.5" />} />
-                  <FunnelRow label="Leads / Enquiries" value={totalLeads} total={funnelTop} color="bg-violet-500" icon={<UserPlus className="w-3.5 h-3.5" />} />
-                  <FunnelRow label="Booked" value={totalBooked} total={funnelTop} color="bg-amber-500" icon={<Calendar className="w-3.5 h-3.5" />} />
-                  <FunnelRow label="Attended" value={totalAttended} total={funnelTop} color="bg-emerald-500" icon={<CheckCircle2 className="w-3.5 h-3.5" />} />
-                </>
-              );
-            })()}
-          </div>
-
-          {/* Funnel drop-off indicators */}
-          {totalClicks > 0 && totalLeads > 0 && (
-            <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap gap-3">
-              <span className="text-xs text-slate-500">
-                Click→Lead: <strong className="text-slate-700">{((totalLeads / totalClicks) * 100).toFixed(1)}%</strong>
-              </span>
-              {totalBooked > 0 && (
-                <span className="text-xs text-slate-500">
-                  Lead→Book: <strong className="text-slate-700">{((totalBooked / totalLeads) * 100).toFixed(1)}%</strong>
-                </span>
-              )}
-              {totalAttended > 0 && totalBooked > 0 && (
-                <span className="text-xs text-slate-500">
-                  Book→Attend: <strong className="text-slate-700">{((totalAttended / totalBooked) * 100).toFixed(1)}%</strong>
-                </span>
-              )}
+          {leadStats.status === "error" || appointmentStats.status === "error" ? (
+            <div className="text-center py-6">
+              <AlertTriangle className="w-8 h-8 text-red-300 mx-auto mb-2" />
+              <p className="text-sm text-slate-500">— Funnel not available: data failed to load</p>
             </div>
-          )}
-
-          {/* Empty state */}
-          {totalImpressions === 0 && totalLeads === 0 && (
-            <div className="mt-4 text-center py-4">
-              <Megaphone className="w-8 h-8 text-slate-200 mx-auto mb-2" />
-              <p className="text-sm text-slate-400">Launch your first campaign to see the funnel</p>
-            </div>
+          ) : leads === null || appts === null ? (
+            <div className="flex justify-center py-8"><Loader2 className="w-5 h-5 animate-spin text-slate-300" /></div>
+          ) : (
+            <>
+              <div className="space-y-3">
+                {(() => {
+                  const top = Math.max(leads.total_leads, appts.total_booked, appts.attended);
+                  return (
+                    <>
+                      <FunnelRow label="CRM leads (enquiries)" value={leads.total_leads} total={top} color="bg-violet-500" icon={<UserPlus className="w-3.5 h-3.5" />} />
+                      <FunnelRow label="Booked appointments" value={appts.total_booked} total={top} color="bg-amber-500" icon={<Calendar className="w-3.5 h-3.5" />} />
+                      <FunnelRow label="Attended visits" value={appts.attended} total={top} color="bg-emerald-500" icon={<CheckCircle2 className="w-3.5 h-3.5" />} />
+                    </>
+                  );
+                })()}
+              </div>
+              {appts.total_booked > 0 && (
+                <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap gap-3">
+                  {appts.attendance_rate !== null && (
+                    <span className="text-xs text-slate-500">
+                      Showed up: <strong className="text-slate-700">{appts.attendance_rate}%</strong> of completed visits
+                    </span>
+                  )}
+                </div>
+              )}
+              <p className="mt-3 text-[11px] text-slate-400">
+                Recorded in PatientPlex. Booked/attended include walk-ins, so they can exceed leads.
+              </p>
+            </>
           )}
         </motion.div>
 
-        {/* Spend & ROI Card */}
+        {/* Ad Spend Card — lifetime ad-platform counters */}
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.45 }}
           className="lg:col-span-2 bg-white rounded-2xl p-5 border border-slate-100 shadow-sm"
         >
-          <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-4">
-            <IndianRupee className="w-4 h-4 text-emerald-600" /> Ad Spend & ROI
+          <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-1">
+            <IndianRupee className="w-4 h-4 text-emerald-600" /> Ad Spend (all-time)
           </h3>
+          <p className={`text-[11px] mb-4 ${adStale ? "text-amber-600" : "text-slate-400"}`}>
+            Reported by Google/Meta{adSyncedAt ? ` · as of ${fmtDateTime(adSyncedAt)}` : ""}. Not filtered by the selected period.
+          </p>
 
-          {totalSpend > 0 ? (
+          {summary.status === "error" ? (
+            <div className="text-center py-6">
+              <AlertTriangle className="w-8 h-8 text-red-300 mx-auto mb-2" />
+              <p className="text-sm text-slate-500">— Ad-platform totals not available</p>
+            </div>
+          ) : ad === null ? (
+            <div className="flex justify-center py-8"><Loader2 className="w-5 h-5 animate-spin text-slate-300" /></div>
+          ) : hasCampaigns ? (
             <div>
-              <div className="text-3xl font-bold text-slate-900 tabular-nums">{fmtCurrency(totalSpend)}</div>
-              <p className="text-sm text-slate-500 mt-1">spent in {PERIOD_LABELS[period].toLowerCase()}</p>
+              <div className="text-3xl font-bold text-slate-900 tabular-nums">{fmtCurrency(ad.spend)}</div>
+              <p className="text-sm text-slate-500 mt-1">spent across {ad.campaigns} campaign{ad.campaigns !== 1 ? "s" : ""}</p>
 
               <div className="mt-5 space-y-3">
                 <div className="flex justify-between items-center">
-                  <span className="text-sm text-slate-500">Revenue earned</span>
-                  <span className="font-semibold text-emerald-600 tabular-nums">{fmtCurrency(totalRevenue)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-slate-500">ROI</span>
-                  <span className={`font-semibold tabular-nums ${totalRevenue > totalSpend ? "text-emerald-600" : "text-amber-600"}`}>
-                    {totalSpend > 0 ? `${(((totalRevenue - totalSpend) / totalSpend) * 100).toFixed(0)}%` : "—"}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
                   <span className="text-sm text-slate-500">Cost per click</span>
-                  <span className="font-medium text-slate-700 tabular-nums">{fmtCurrency(campaignOverview?.avg_cpc ?? 0)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-slate-500">Cost per lead</span>
                   <span className="font-medium text-slate-700 tabular-nums">
-                    {totalLeads > 0 ? fmtCurrency(Math.round(totalSpend / totalLeads)) : "—"}
+                    {ad.clicks > 0 ? fmtCurrency(ad.spend / ad.clicks) : "—"}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-sm text-slate-500">Cost per patient</span>
+                  <span className="text-sm text-slate-500">Ad-platform conversions</span>
+                  <span className="font-medium text-slate-700 tabular-nums">{fmt(ad.conversions)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-slate-500">Cost per ad conversion</span>
                   <span className="font-medium text-slate-700 tabular-nums">
-                    {totalAttended > 0 ? fmtCurrency(Math.round(totalSpend / totalAttended)) : "—"}
+                    {ad.conversions > 0 ? fmtCurrency(ad.spend / ad.conversions) : "—"}
                   </span>
                 </div>
               </div>
@@ -572,8 +625,8 @@ export default function DashboardPage() {
           ) : (
             <div className="text-center py-8">
               <TrendingUp className="w-10 h-10 text-slate-200 mx-auto mb-3" />
-              <p className="text-sm text-slate-400 mb-1">No ad spend yet</p>
-              <p className="text-xs text-slate-400">Launch campaigns to track ROI automatically</p>
+              <p className="text-sm text-slate-400 mb-1">No ad campaigns yet</p>
+              <p className="text-xs text-slate-400">Spend appears here once Google/Meta report it</p>
             </div>
           )}
         </motion.div>
@@ -626,14 +679,21 @@ export default function DashboardPage() {
             <h3 className="font-semibold text-slate-900 flex items-center gap-2">
               <Calendar className="w-4 h-4 text-blue-600" /> Today
             </h3>
-            {todayAppts.length > 0 && (
+            {todayAppts.status === "ok" && todayAppts.data.appointments.length > 0 && (
               <span className="text-xs font-medium text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
-                {todayAppts.length} appt{todayAppts.length !== 1 ? "s" : ""}
+                {todayAppts.data.appointments.length} appt{todayAppts.data.appointments.length !== 1 ? "s" : ""}
               </span>
             )}
           </div>
 
-          {todayAppts.length === 0 ? (
+          {todayAppts.status === "error" ? (
+            <div className="text-center py-6">
+              <AlertTriangle className="w-8 h-8 text-red-300 mx-auto mb-2" />
+              <p className="text-sm text-slate-500">— Could not load today{"'"}s appointments</p>
+            </div>
+          ) : todayAppts.status === "loading" ? (
+            <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-slate-300" /></div>
+          ) : todayAppts.data.appointments.length === 0 ? (
             <div className="text-center py-6">
               <Calendar className="w-8 h-8 text-slate-200 mx-auto mb-2" />
               <p className="text-sm text-slate-400 mb-3">No appointments today</p>
@@ -643,7 +703,7 @@ export default function DashboardPage() {
             </div>
           ) : (
             <div className="space-y-1">
-              {todayAppts.slice(0, 5).map((a) => (
+              {todayAppts.data.appointments.slice(0, 5).map((a) => (
                 <div key={a.id} className="flex items-center justify-between py-2 px-2 rounded-lg hover:bg-slate-50 transition-colors group/row">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className={`w-1 h-8 rounded-full flex-shrink-0 ${statusBarColor(a.status)}`} />
@@ -658,8 +718,8 @@ export default function DashboardPage() {
                   </div>
                 </div>
               ))}
-              {todayAppts.length > 5 && (
-                <p className="text-xs text-slate-400 text-center pt-1">+{todayAppts.length - 5} more</p>
+              {todayAppts.data.appointments.length > 5 && (
+                <p className="text-xs text-slate-400 text-center pt-1">+{todayAppts.data.appointments.length - 5} more</p>
               )}
             </div>
           )}
@@ -749,10 +809,10 @@ export default function DashboardPage() {
           </div>
 
           {/* Treatment breakdown */}
-          {appointmentStats && Object.keys(appointmentStats.by_treatment || {}).length > 0 && (
+          {appts && Object.keys(appts.by_treatment || {}).length > 0 && (
             <div className="mt-4 pt-3 border-t border-slate-100">
-              <h4 className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">By Treatment</h4>
-              {Object.entries(appointmentStats.by_treatment)
+              <h4 className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">Booked by treatment · {periodLabel.toLowerCase()}</h4>
+              {Object.entries(appts.by_treatment)
                 .sort((a, b) => b[1] - a[1])
                 .slice(0, 4)
                 .map(([t, c]) => (
@@ -765,10 +825,10 @@ export default function DashboardPage() {
           )}
 
           {/* Lead sources */}
-          {leadStats && Object.keys(leadStats.by_source || {}).length > 0 && (
+          {leads && Object.keys(leads.by_source || {}).length > 0 && (
             <div className="mt-4 pt-3 border-t border-slate-100">
-              <h4 className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">Lead Sources</h4>
-              {Object.entries(leadStats.by_source)
+              <h4 className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-2">CRM lead sources · {periodLabel.toLowerCase()}</h4>
+              {Object.entries(leads.by_source)
                 .sort((a, b) => b[1] - a[1])
                 .slice(0, 4)
                 .map(([src, cnt]) => (
@@ -783,7 +843,7 @@ export default function DashboardPage() {
       </div>
 
       {/* ── Conversion Tracking Warning ── */}
-      {hasCampaigns && (campaignOverview?.total_conversions || 0) === 0 && totalSpend > 0 && (
+      {ad && hasCampaigns && ad.conversions === 0 && ad.spend > 0 && (
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -791,10 +851,10 @@ export default function DashboardPage() {
         >
           <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
           <div>
-            <p className="text-sm font-medium text-amber-800">No conversions tracked yet</p>
+            <p className="text-sm font-medium text-amber-800">Google/Meta report no conversions yet</p>
             <p className="text-xs text-amber-600 mt-0.5">
-              You{"'"}re spending on ads but no enquiries are tracked.{" "}
-              <Link href="/dashboard/settings" className="underline font-medium">Set up conversion tracking</Link> to see your real ROI.
+              You{"'"}re spending on ads but the ad platforms have not recorded any conversions.{" "}
+              <Link href="/dashboard/settings" className="underline font-medium">Set up conversion tracking</Link> so ad performance can be judged.
             </p>
           </div>
         </motion.div>
@@ -817,7 +877,7 @@ const KPI_COLORS: Record<string, { bg: string; text: string; border: string; glo
 };
 
 function KPICard({
-  icon, label, value, sub, color, change, sparkData,
+  icon, label, value, sub, color, change, sparkData, unavailable, stale,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -826,11 +886,16 @@ function KPICard({
   color: string;
   change?: number | null;
   sparkData?: number[];
+  /** The figure could not be loaded or was never recorded: shown as "—", not 0. */
+  unavailable?: boolean;
+  /** The figure is an old snapshot (e.g. last ad sync long ago). */
+  stale?: boolean;
 }) {
   const c = KPI_COLORS[color] || KPI_COLORS.blue;
+  const border = unavailable ? "border-dashed border-slate-300" : stale ? "border-amber-200" : "border-slate-100";
 
   return (
-    <div className={`relative bg-white rounded-2xl p-4 border border-slate-100 hover:shadow-md ${c.glow} transition-all duration-300 overflow-hidden group/card`}>
+    <div className={`relative bg-white rounded-2xl p-4 border ${border} hover:shadow-md ${c.glow} transition-all duration-300 overflow-hidden group/card`}>
       {/* Gradient accent */}
       <div className={`absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b ${c.border} opacity-30 group-hover/card:opacity-100 transition-opacity duration-300`} />
 
@@ -840,7 +905,7 @@ function KPICard({
       </div>
 
       <div className="flex items-baseline gap-2">
-        <div className="text-xl font-bold text-slate-900 tabular-nums">{value}</div>
+        <div className={`text-xl font-bold tabular-nums ${unavailable ? "text-slate-400" : "text-slate-900"}`}>{value}</div>
         {change !== null && change !== undefined && (
           <span className={`inline-flex items-center gap-0.5 text-[11px] font-semibold ${change >= 0 ? "text-emerald-600" : "text-red-500"}`}>
             {change >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
@@ -857,7 +922,7 @@ function KPICard({
       )}
 
       {sub && (
-        <div className="text-[11px] text-slate-400 mt-1 leading-tight">{sub}</div>
+        <div className={`text-[11px] mt-1 leading-tight ${stale ? "text-amber-600" : "text-slate-400"}`}>{sub}</div>
       )}
     </div>
   );
@@ -905,7 +970,7 @@ function FunnelRow({ label, value, total, color, icon }: {
           {label}
         </span>
         <span className="font-medium text-slate-800 tabular-nums">
-          {fmt(value)} {pct !== null && <span className="text-slate-400 text-xs">({pct}%)</span>}
+          {fmt(value)}
         </span>
       </div>
       <div className="h-2 bg-slate-50 rounded-full overflow-hidden">
