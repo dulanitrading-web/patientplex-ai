@@ -25,7 +25,7 @@ from app.main import app
 # Import all models so they register with Base.metadata
 from app.models.doctor import Doctor  # noqa
 from app.models.conversation import Conversation, Appointment  # noqa
-from app.models.campaign import Campaign  # noqa
+from app.models.campaign import Campaign, AdPlatformSync  # noqa
 from app.models.call_log import CallLog, ConversionEvent  # noqa
 from app.models.billing import Subscription, Invoice  # noqa
 from app.models.message_delivery import MessageDelivery  # noqa

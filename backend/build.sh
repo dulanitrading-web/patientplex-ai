@@ -165,6 +165,54 @@ for idx_name, cols in [
     cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON message_deliveries ({cols})')
 print('  ✓ message_deliveries table — OK')
 
+# Migration 011: Ad platform sync state + provider campaign de-duplication
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS ad_platform_syncs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        doctor_id UUID NOT NULL REFERENCES doctors(id),
+        platform VARCHAR(20) NOT NULL,
+        account_id VARCHAR(64),
+        account_name VARCHAR(255),
+        currency VARCHAR(8),
+        timezone VARCHAR(64),
+        last_check_at TIMESTAMPTZ,
+        last_check_ok BOOLEAN,
+        last_sync_attempt_at TIMESTAMPTZ,
+        last_successful_sync TIMESTAMPTZ,
+        last_sync_campaign_count INTEGER,
+        metrics_since VARCHAR(10),
+        metrics_until VARCHAR(10),
+        last_error_category VARCHAR(40),
+        last_error_detail VARCHAR(255),
+        last_error_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        CONSTRAINT uq_ad_platform_syncs_doctor_platform UNIQUE (doctor_id, platform)
+    );
+""")
+cur.execute('CREATE INDEX IF NOT EXISTS ix_ad_platform_syncs_doctor_id ON ad_platform_syncs (doctor_id)')
+print('  ✓ ad_platform_syncs table — OK')
+
+# Unique provider campaign per clinic. Never deletes data: if legacy duplicate
+# rows exist the index is skipped (the app upserts on the provider id anyway).
+cur.execute("""
+    SELECT COUNT(*) FROM (
+        SELECT 1 FROM campaigns
+        WHERE platform_campaign_id IS NOT NULL
+        GROUP BY doctor_id, platform, platform_campaign_id
+        HAVING COUNT(*) > 1
+    ) d
+""")
+dupes = cur.fetchone()[0]
+if dupes:
+    print(f'  ! campaigns: {dupes} duplicated provider campaign ids; unique index skipped')
+else:
+    cur.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_campaigns_doctor_platform_provider_id '
+        'ON campaigns (doctor_id, platform, platform_campaign_id)'
+    )
+    print('  ✓ campaigns provider-id unique index — OK')
+
 cur.execute("""
     SELECT a.atttypid = 'staff_role_enum'::regtype
     FROM pg_attribute a
