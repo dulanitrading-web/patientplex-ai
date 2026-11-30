@@ -7,12 +7,13 @@ Creates Search campaigns from doctor onboarding data with:
 - Automatic negative keyword exclusion
 - Budget optimization
 
-Falls back to demo mode when Google Ads credentials are not configured.
+When Google Ads is not connected, nothing is fabricated: campaigns stay local
+drafts without a provider id and metric reads report ``not_connected``.
+Clinic campaign import/sync lives in app/services/ad_sync.py.
 """
 
 import logging
 import os
-import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -25,6 +26,15 @@ from app.schemas.specialty import SPECIALTY_CONFIGS
 from app.services.ad_copy_generator import generate_google_ad_copy
 
 logger = logging.getLogger(__name__)
+
+# Provider ids that earlier code versions invented for unpublished drafts.
+_LEGACY_DRAFT_PREFIXES = ("draft_", "meta_draft_", "wa_draft_")
+
+
+def is_provider_backed(campaign: Campaign) -> bool:
+    """True when the campaign exists on the ad platform (real provider id)."""
+    pid = campaign.platform_campaign_id or ""
+    return bool(pid) and not pid.startswith(_LEGACY_DRAFT_PREFIXES)
 
 # Conditionally import google-ads SDK
 try:
@@ -52,7 +62,7 @@ def _build_google_ads_client() -> Optional["GoogleAdsClient"]:
     login_customer_id = os.getenv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "")
 
     if not (dev_token and client_id and client_secret and refresh_token):
-        logger.info("Google Ads credentials not set — running in demo mode")
+        logger.info("Server-level Google Ads credentials not set — SDK client disabled")
         return None
 
     try:
@@ -92,8 +102,8 @@ class GoogleAdsEngine:
 
     When credentials are configured (GOOGLE_ADS_DEVELOPER_TOKEN etc.),
     every method calls the real Google Ads API v17+.
-    Otherwise it falls back to demo mode — creates local Campaign records
-    with draft IDs so the rest of the system can still run.
+    Otherwise campaigns are kept as local drafts (no provider id) and
+    provider reads/writes report that Google Ads is not connected.
     """
 
     def __init__(self, db: AsyncSession):
@@ -234,8 +244,10 @@ class GoogleAdsEngine:
         return campaign
 
     async def pause_campaign(self, campaign: Campaign) -> bool:
-        """Pause an active campaign."""
-        if self.is_connected and campaign.platform_campaign_id:
+        """Pause an active campaign. False if the provider change did not happen."""
+        if is_provider_backed(campaign) and not self.is_connected:
+            return False
+        if self.is_connected and is_provider_backed(campaign):
             customer_id = self._customer_id_for(campaign)
             result = await self._set_campaign_status_api(
                 customer_id, campaign.platform_campaign_id, "PAUSED"
@@ -248,8 +260,10 @@ class GoogleAdsEngine:
         return True
 
     async def resume_campaign(self, campaign: Campaign) -> bool:
-        """Resume a paused campaign."""
-        if self.is_connected and campaign.platform_campaign_id:
+        """Resume a paused campaign. False if the provider change did not happen."""
+        if is_provider_backed(campaign) and not self.is_connected:
+            return False
+        if self.is_connected and is_provider_backed(campaign):
             customer_id = self._customer_id_for(campaign)
             result = await self._set_campaign_status_api(
                 customer_id, campaign.platform_campaign_id, "ENABLED"
@@ -262,8 +276,10 @@ class GoogleAdsEngine:
         return True
 
     async def update_budget(self, campaign: Campaign, new_daily_budget: int) -> bool:
-        """Update a campaign's daily budget."""
-        if self.is_connected and campaign.platform_campaign_id:
+        """Update a campaign's daily budget. False if the provider change did not happen."""
+        if is_provider_backed(campaign) and not self.is_connected:
+            return False
+        if self.is_connected and is_provider_backed(campaign):
             customer_id = self._customer_id_for(campaign)
             result = await self._update_budget_api(
                 customer_id, campaign.platform_campaign_id, new_daily_budget
@@ -277,28 +293,36 @@ class GoogleAdsEngine:
         return True
 
     async def sync_performance(self, campaign: Campaign) -> dict:
-        """Sync performance metrics from Google Ads reporting API."""
-        if self.is_connected and campaign.platform_campaign_id:
-            customer_id = self._customer_id_for(campaign)
-            data = await self.get_campaign_metrics(
-                customer_id, campaign.platform_campaign_id, days=30
-            )
-            if data.get("status") == "success" and data.get("campaigns"):
-                m = data["campaigns"][0]
-                campaign.impressions = m.get("impressions", 0)
-                campaign.clicks = m.get("clicks", 0)
-                campaign.conversions = m.get("conversions", 0)
-                campaign.spend = m.get("cost_inr", 0)
-                campaign.cpc = m.get("avg_cpc_inr", 0)
-                campaign.ctr = m.get("ctr", 0)
-                # Calculate cost per conversion
-                if campaign.conversions > 0 and campaign.spend > 0:
-                    campaign.cost_per_conversion = round(campaign.spend / campaign.conversions, 2)
+        """Sync one campaign's last-30-day metrics.
 
+        Only a successful provider read updates metrics and last_synced_at; a
+        failure leaves stored values untouched and reports ``status: error``.
+        Prefer ad_sync.sync_campaigns, which syncs the whole clinic account.
+        """
+        if not (self.is_connected and is_provider_backed(campaign)):
+            return {"status": "not_connected"}
+        customer_id = self._customer_id_for(campaign)
+        data = await self.get_campaign_metrics(
+            customer_id, campaign.platform_campaign_id, days=30
+        )
+        if data.get("status") != "success":
+            return {"status": "error", "message": data.get("message")}
+        # The query filters on segments.date, so no row means no activity.
+        m = data["campaigns"][0] if data.get("campaigns") else {}
+        campaign.impressions = m.get("impressions", 0)
+        campaign.clicks = m.get("clicks", 0)
+        campaign.conversions = int(m.get("conversions", 0))
+        campaign.spend = round(m.get("cost_inr", 0))
+        campaign.cpc = m.get("avg_cpc_inr", 0)
+        campaign.ctr = m.get("ctr", 0)
+        campaign.cost_per_conversion = (
+            round(campaign.spend / campaign.conversions, 2) if campaign.conversions else 0.0
+        )
         campaign.last_synced_at = datetime.now(timezone.utc)
         await self.db.commit()
 
         return {
+            "status": "success",
             "impressions": campaign.impressions,
             "clicks": campaign.clicks,
             "conversions": campaign.conversions,
@@ -364,10 +388,8 @@ class GoogleAdsEngine:
     ) -> dict:
         """Create campaign + ad group + keywords + ad on the API."""
         if not self.is_connected:
-            return {
-                "campaign_id": f"draft_{uuid.uuid4().hex[:12]}",
-                "ad_group_id": f"draft_{uuid.uuid4().hex[:12]}",
-            }
+            # Never invent provider ids: the campaign stays a local DRAFT.
+            raise RuntimeError("Google Ads is not connected; campaign saved as a local draft")
 
         customer_id = self._customer_id_for(campaign)
 
@@ -615,7 +637,8 @@ class GoogleAdsEngine:
         if self._rest_access_token and self._rest_developer_token:
             return await self._get_campaign_metrics_rest(customer_id, campaign_id, days)
         if not self.is_connected:
-            return self._demo_metrics()
+            return {"status": "not_connected", "campaigns": [],
+                    "message": "Google Ads is not connected for this clinic"}
 
         try:
             ga_svc = self.client.get_service("GoogleAdsService")
@@ -1267,23 +1290,3 @@ class GoogleAdsEngine:
             if campaign.doctor.google_ads_customer_id:
                 return campaign.doctor.google_ads_customer_id
         return os.getenv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "")
-
-    @staticmethod
-    def _demo_metrics() -> Dict:
-        return {
-            "status": "demo_mode",
-            "message": "Google Ads not configured. Set GOOGLE_ADS_* env vars to connect.",
-            "campaigns": [
-                {
-                    "campaign_id": "demo",
-                    "name": "Demo Campaign",
-                    "status": "DEMO",
-                    "impressions": 0,
-                    "clicks": 0,
-                    "cost_inr": 0,
-                    "conversions": 0,
-                    "ctr": 0,
-                    "avg_cpc_inr": 0,
-                }
-            ],
-        }
