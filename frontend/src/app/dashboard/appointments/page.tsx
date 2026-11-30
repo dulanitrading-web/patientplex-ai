@@ -27,12 +27,26 @@ interface Appointment {
 }
 
 interface Stats {
+  period_days: number;
+  period_start: string;
+  period_end: string;
+  timezone: string;
   total_booked: number;
   attended: number;
   no_show: number;
   cancelled: number;
   upcoming: number;
-  attendance_rate: number;
+  attendance_rate: number | null;
+  total_revenue: number;
+  revenue_available: boolean;
+  attended_without_revenue: number;
+}
+
+const STATS_DAYS = 30;
+
+/** Today's date (YYYY-MM-DD) in the browser's local timezone, not UTC. */
+function localToday(): string {
+  return new Date().toLocaleDateString("en-CA");
 }
 
 const STATUS_OPTIONS = ["ALL", "CONFIRMED", "REMINDED", "ATTENDED", "NO_SHOW", "CANCELLED"];
@@ -41,6 +55,8 @@ const SOURCE_OPTIONS = ["Google Ads", "WhatsApp", "Walk-in", "Phone Call", "Refe
 export default function AppointmentsPage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [statsError, setStatsError] = useState(false);
+  const [listError, setListError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("ALL");
   const [updating, setUpdating] = useState<string | null>(null);
@@ -69,7 +85,7 @@ export default function AppointmentsPage() {
     patient_name: "",
     patient_phone: "",
     treatment: "",
-    date: new Date().toISOString().split("T")[0],
+    date: localToday(),
     time: "10:00",
     source: "Walk-in",
     notes: "",
@@ -101,10 +117,13 @@ export default function AppointmentsPage() {
       if (filter !== "ALL") params.status = filter;
       const [apptData, statsData] = await Promise.allSettled([
         getAppointments(params),
-        getAppointmentStats(30),
+        getAppointmentStats(STATS_DAYS),
       ]);
-      if (apptData.status === "fulfilled") setAppointments(apptData.value.appointments || []);
-      if (statsData.status === "fulfilled") setStats(statsData.value);
+      // A failed request clears its section rather than leaving stale numbers.
+      setAppointments(apptData.status === "fulfilled" ? apptData.value.appointments || [] : []);
+      setListError(apptData.status === "rejected");
+      setStats(statsData.status === "fulfilled" ? statsData.value : null);
+      setStatsError(statsData.status === "rejected");
     } finally {
       setLoading(false);
     }
@@ -117,7 +136,7 @@ export default function AppointmentsPage() {
       await bookAppointment({ ...form, staff_id: practitionerId || undefined });
       setPractitionerId("");
       setShowBooking(false);
-      setForm({ patient_name: "", patient_phone: "", treatment: services[0] || "", date: new Date().toISOString().split("T")[0], time: "10:00", source: "Walk-in", notes: "" });
+      setForm({ patient_name: "", patient_phone: "", treatment: services[0] || "", date: localToday(), time: "10:00", source: "Walk-in", notes: "" });
       await load();
     } catch (err) {
       console.error("Booking failed:", err);
@@ -150,7 +169,7 @@ export default function AppointmentsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `appointments_${new Date().toISOString().split("T")[0]}.csv`;
+    a.download = `appointments_${localToday()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -319,13 +338,42 @@ export default function AppointmentsPage() {
       )}
 
       {/* Stats Row */}
-      {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          <StatCard label="Total" value={stats.total_booked} />
-          <StatCard label="Attended" value={stats.attended} color="text-emerald-600" />
-          <StatCard label="No-Show" value={stats.no_show} color="text-red-600" />
-          <StatCard label="Cancelled" value={stats.cancelled} color="text-slate-500" />
-          <StatCard label="Rate" value={`${stats.attendance_rate}%`} color="text-cyan-600" />
+      {(statsError || listError) && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <XCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">
+            Could not load {statsError && listError ? "appointment stats or the appointment list" : statsError ? "appointment stats" : "the appointment list"}. Figures show “—” until they load.
+          </span>
+          <button onClick={() => load()} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
+      {(stats || statsError) && (
+        <div>
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+            <StatCard label="Booked" value={stats ? stats.total_booked : "—"} />
+            <StatCard label="Attended" value={stats ? stats.attended : "—"} color="text-emerald-600" />
+            <StatCard label="No-Show" value={stats ? stats.no_show : "—"} color="text-red-600" />
+            <StatCard label="Cancelled" value={stats ? stats.cancelled : "—"} color="text-slate-500" />
+            <StatCard
+              label="Show rate"
+              value={stats && stats.attendance_rate !== null ? `${stats.attendance_rate}%` : "—"}
+              color="text-cyan-600"
+            />
+            <StatCard
+              label="Recorded revenue"
+              value={stats && stats.revenue_available ? `₹${Math.round(stats.total_revenue).toLocaleString("en-IN")}` : "—"}
+              color="text-emerald-600"
+            />
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1.5">
+            {stats
+              ? `Appointments dated ${stats.period_start} → ${stats.period_end} (${stats.timezone}) · ${stats.upcoming} confirmed from today onward.` +
+                (stats.attended_without_revenue > 0
+                  ? ` Revenue missing for ${stats.attended_without_revenue} attended visit${stats.attended_without_revenue !== 1 ? "s" : ""}.`
+                  : "") +
+                (stats.attendance_rate === null ? " Show rate needs at least one attended or no-show visit." : "")
+              : `Last ${STATS_DAYS} days`}
+          </p>
         </div>
       )}
 
