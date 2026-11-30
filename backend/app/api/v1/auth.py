@@ -60,6 +60,26 @@ async def get_current_doctor(
     return doctor
 
 
+# Roles allowed to view or change billing. Every login today is a clinic owner
+# (Doctor); ClinicStaff rows have no credentials. If staff logins are added, their
+# tokens must carry a "role" claim; a token without one is an owner token.
+BILLING_ROLES = frozenset({"OWNER", "ADMIN"})
+
+
+async def require_billing_role(
+    token: str = Depends(oauth2_scheme),
+    doctor: Doctor = Depends(get_current_doctor),
+) -> Doctor:
+    """Return the authenticated clinic principal if it may manage billing, else 403."""
+    role = str(verify_token(token).get("role") or "OWNER").upper()
+    if role not in BILLING_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the clinic owner or an admin can manage billing.",
+        )
+    return doctor
+
+
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("20/minute")
 async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depends(get_db)) -> TokenResponse:

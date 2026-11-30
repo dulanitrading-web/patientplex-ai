@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
+from app.api.v1.campaigns import _get_campaign
 from app.db.session import get_db
 from app.models.doctor import Doctor
 from app.services.chatgpt_ads_engine import ChatGPTAdsEngine
@@ -57,22 +58,24 @@ async def create_chatgpt_campaign(
 
 @router.get("/campaigns/{campaign_id}/performance")
 async def get_performance(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """Get ChatGPT campaign performance metrics."""
+    await _get_campaign(campaign_id, doctor.id, db)  # 404 unless it is our campaign
     engine = ChatGPTAdsEngine(db)
     return await engine.get_campaign_performance(campaign_id)
 
 
 @router.post("/campaigns/{campaign_id}/optimize-keywords")
 async def optimize_keywords(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """AI-powered keyword optimization for ChatGPT search queries."""
+    await _get_campaign(campaign_id, doctor.id, db)  # 404 unless it is our campaign
     engine = ChatGPTAdsEngine(db)
     return await engine.optimize_keywords(campaign_id)
 
@@ -90,22 +93,24 @@ async def generate_content(
 
 @router.put("/campaigns/{campaign_id}/pause")
 async def pause_campaign(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """Pause a ChatGPT ads campaign."""
+    await _get_campaign(campaign_id, doctor.id, db)  # 404 unless it is our campaign
     engine = ChatGPTAdsEngine(db)
     return await engine.pause_campaign(campaign_id)
 
 
 @router.put("/campaigns/{campaign_id}/resume")
 async def resume_campaign(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """Resume a paused ChatGPT ads campaign."""
+    await _get_campaign(campaign_id, doctor.id, db)  # 404 unless it is our campaign
     engine = ChatGPTAdsEngine(db)
     return await engine.resume_campaign(campaign_id)
 
@@ -124,10 +129,11 @@ async def keyword_suggestions(
 
 @router.get("/campaigns/{campaign_id}/roi")
 async def campaign_roi(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """Calculate ROI for a ChatGPT ads campaign."""
+    await _get_campaign(campaign_id, doctor.id, db)  # 404 unless it is our campaign
     engine = ChatGPTAdsEngine(db)
     return await engine.calculate_roi(campaign_id)

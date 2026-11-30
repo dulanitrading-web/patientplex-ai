@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.auth import get_current_doctor
+from app.api.v1.auth import get_current_doctor, require_billing_role
 from app.core.audit import log_audit
 from app.core.config import settings
 from app.db.session import get_db
@@ -46,7 +46,7 @@ async def list_plans():
 
 @router.get("/subscription")
 async def get_subscription(
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_billing_role),
     db: AsyncSession = Depends(get_db),
 ):
     """Get the doctor's current subscription status."""
@@ -77,7 +77,7 @@ async def get_subscription(
 @router.post("/subscribe")
 async def subscribe(
     body: SubscribeRequest,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_billing_role),
     db: AsyncSession = Depends(get_db),
 ):
     """Subscribe to a paid plan (or upgrade/downgrade)."""
@@ -96,7 +96,7 @@ async def subscribe(
 
 @router.post("/start-trial")
 async def start_trial(
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_billing_role),
     db: AsyncSession = Depends(get_db),
 ):
     """Start a 14-day free trial."""

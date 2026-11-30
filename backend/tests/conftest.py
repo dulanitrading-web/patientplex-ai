@@ -130,3 +130,52 @@ async def onboarded_doctor(client, auth_headers):
     await client.put("/api/v1/onboarding/step4", headers=auth_headers, json={"whatsapp_number": "+919999999999"})
     await client.post("/api/v1/onboarding/complete", headers=auth_headers)
     return auth_headers
+
+
+async def _make_clinic(client, db_session, label: str) -> dict:
+    """Create a synthetic clinic: owner login plus a receptionist staff record.
+
+    Staff members have no credentials today, so the receptionist token is a
+    token for the clinic carrying a non-owner role claim (the shape a future
+    staff login would mint).
+    """
+    from app.core.security import create_access_token
+    from app.models.clinic_staff import ClinicStaff, StaffRole
+
+    email = f"owner-{label}-{uuid.uuid4().hex[:8]}@clinic-{label}.patientplex.ai"
+    resp = await client.post("/api/v1/auth/signup", json={
+        "full_name": f"Dr. Synthetic {label.upper()}",
+        "email": email,
+        "phone": "+919999999999",
+        "password": "SyntheticPass123!",
+    })
+    assert resp.status_code == 201, resp.text
+    owner_token = resp.json()["access_token"]
+    me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {owner_token}"})
+    doctor_id = me.json()["id"]
+
+    staff = ClinicStaff(
+        doctor_id=uuid.UUID(doctor_id),
+        full_name=f"Receptionist {label.upper()}",
+        specialty="Front Desk",
+        role=StaffRole.ASSISTANT,
+    )
+    db_session.add(staff)
+    await db_session.commit()
+
+    receptionist_token = create_access_token({"sub": doctor_id, "role": "RECEPTIONIST"})
+    return {
+        "doctor_id": doctor_id,
+        "staff_id": str(staff.id),
+        "owner": {"Authorization": f"Bearer {owner_token}"},
+        "receptionist": {"Authorization": f"Bearer {receptionist_token}"},
+    }
+
+
+@pytest_asyncio.fixture
+async def two_clinics(client, db_session):
+    """Two isolated synthetic clinics, A and B, each with owner + receptionist."""
+    return {
+        "A": await _make_clinic(client, db_session, "a"),
+        "B": await _make_clinic(client, db_session, "b"),
+    }

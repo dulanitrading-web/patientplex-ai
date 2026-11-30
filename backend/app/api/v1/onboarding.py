@@ -4,11 +4,14 @@ Guides the doctor through four steps (specialty, address, budget, WhatsApp)
 plus Google Calendar OAuth integration.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
+from app.api.v1.integrations import _create_oauth_state, _verify_oauth_state
 from app.db.session import get_db
 from app.models.doctor import Doctor
 from app.schemas.doctor import (
@@ -21,6 +24,8 @@ from app.schemas.doctor import (
 )
 from app.schemas.specialty import SPECIALTY_CONFIGS
 from app.services.google_calendar import google_calendar_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 
@@ -162,7 +167,8 @@ async def google_calendar_connect(
 
     The frontend should redirect the doctor to this URL.
     """
-    auth_url = await google_calendar_service.get_auth_url(str(doctor.id))
+    state = _create_oauth_state("google_calendar", str(doctor.id))
+    auth_url = await google_calendar_service.get_auth_url(str(doctor.id), state=state)
     return {"auth_url": auth_url}
 
 
@@ -177,14 +183,18 @@ async def google_calendar_callback(
     Exchanges the authorization code for tokens, stores them against the
     doctor record, and redirects to the frontend onboarding page.
     """
+    # The state must be our signed token: a raw doctor id would let anyone link
+    # their own Google account (and receive appointment data) to another clinic.
+    doctor_id = _verify_oauth_state(state, "google_calendar")
     try:
         result = await google_calendar_service.handle_callback(
-            code=code, doctor_id=state, db=db
+            code=code, doctor_id=doctor_id, db=db
         )
-    except Exception as exc:
+    except Exception:
+        logger.warning("Google Calendar OAuth callback failed", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to connect Google Calendar: {exc}",
+            detail="Failed to connect Google Calendar",
         )
 
     # Redirect back to the frontend (settings if onboarding done, otherwise onboarding)

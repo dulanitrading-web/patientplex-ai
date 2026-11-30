@@ -1,14 +1,14 @@
 """
 Payment API routes — Razorpay integration for PatientPlex subscriptions.
 
-NOTE: Currently configured for Razorpay TEST MODE only.
-Set RAZORPAY_KEY_ID (rzp_test_...) and RAZORPAY_KEY_SECRET in env vars.
-Complete Razorpay KYC to go live.
+Paid checkout is deferred until Razorpay activation is approved. Until then the
+checkout endpoints authenticate the caller and respond 503 instead of creating
+orders or activating subscriptions. Billing endpoints are limited to the clinic
+owner/admin and always act on the caller's own clinic; a client-supplied
+doctor_id is never trusted.
 """
 
 import logging
-from datetime import datetime, timezone
-from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -16,20 +16,23 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.auth import get_current_doctor
-from app.core.config import settings
+from app.api.v1.auth import require_billing_role
 from app.db.session import get_db
-from app.models.billing import Subscription, SubscriptionStatus, PlanTier
+from app.models.billing import Subscription, SubscriptionStatus
 from app.models.doctor import Doctor
 from app.services.razorpay_service import razorpay_service, PLANS, ANNUAL_PLANS
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/payments", tags=["payments"])
 
+# Razorpay activation is deferred (KYC, live keys, order-to-clinic binding).
+# Checkout endpoints answer 503 until a reviewed change enables them.
+PAYMENTS_ENABLED = False
+_NOT_ENABLED = "Payments are not enabled yet. Paid checkout is not available."
+
 
 class CreateOrderRequest(BaseModel):
     plan_id: str  # "starter", "growth", or "enterprise"
-    doctor_id: str
     annual: bool = False
 
 
@@ -37,7 +40,6 @@ class VerifyPaymentRequest(BaseModel):
     razorpay_order_id: str
     razorpay_payment_id: str
     razorpay_signature: str
-    doctor_id: str
     plan_id: str
 
 
@@ -46,7 +48,7 @@ class VerifyPaymentRequest(BaseModel):
 
 @router.get("/plans")
 async def list_plans():
-    """List all available subscription plans."""
+    """List all available subscription plans (public catalogue)."""
     return {
         "monthly": {k: {"name": v["name"], "amount_inr": v["amount"] / 100, "description": v["description"]}
                      for k, v in PLANS.items()},
@@ -56,81 +58,34 @@ async def list_plans():
 
 
 @router.post("/create-order")
-async def create_order(req: CreateOrderRequest):
-    """Create a Razorpay order for checkout.
-
-    Returns order_id and key_id needed for Razorpay's checkout.js.
-    """
-    result = razorpay_service.create_order(
-        plan_id=req.plan_id,
-        doctor_id=req.doctor_id,
-        annual=req.annual,
-    )
-    if result["status"] == "error":
-        raise HTTPException(status_code=400, detail=result["message"])
-    return result
+async def create_order(
+    req: CreateOrderRequest,
+    doctor: Doctor = Depends(require_billing_role),
+):
+    """Create a Razorpay order for the caller's clinic (deferred: 503)."""
+    raise HTTPException(status_code=503, detail=_NOT_ENABLED)
 
 
 @router.post("/verify-payment")
 async def verify_payment(
     req: VerifyPaymentRequest,
-    db: AsyncSession = Depends(get_db),
+    doctor: Doctor = Depends(require_billing_role),
 ):
-    """Verify payment after Razorpay checkout completes.
+    """Verify a Razorpay checkout for the caller's clinic (deferred: 503).
 
-    Called from the frontend after successful Razorpay checkout.
-    Verifies the signature and activates the subscription.
+    Never activates a subscription while payments are disabled; the previous
+    implementation trusted a client-supplied doctor_id and treated "demo mode"
+    as a verified payment.
     """
-    result = razorpay_service.verify_payment(
-        razorpay_order_id=req.razorpay_order_id,
-        razorpay_payment_id=req.razorpay_payment_id,
-        razorpay_signature=req.razorpay_signature,
-    )
-
-    if result["status"] in ("verified", "demo_mode"):
-        # Map plan_id to tier
-        tier_map = {"starter": PlanTier.STARTER, "growth": PlanTier.GROWTH, "enterprise": PlanTier.ENTERPRISE}
-        tier = tier_map.get(req.plan_id, PlanTier.STARTER)
-
-        # Upsert subscription
-        doctor_uuid = UUID(req.doctor_id)
-        existing = await db.execute(
-            select(Subscription).where(Subscription.doctor_id == doctor_uuid)
-        )
-        sub = existing.scalar_one_or_none()
-        if sub:
-            sub.plan_tier = tier
-            sub.status = SubscriptionStatus.ACTIVE
-            sub.razorpay_payment_id = req.razorpay_payment_id
-            sub.current_period_start = datetime.now(timezone.utc)
-        else:
-            sub = Subscription(
-                doctor_id=doctor_uuid,
-                plan_tier=tier,
-                status=SubscriptionStatus.ACTIVE,
-                razorpay_payment_id=req.razorpay_payment_id,
-                current_period_start=datetime.now(timezone.utc),
-            )
-            db.add(sub)
-        await db.commit()
-
-        logger.info("Payment verified for doctor %s, plan %s", req.doctor_id, req.plan_id)
-        return {
-            "status": "success",
-            "message": "Payment verified and subscription activated",
-            "payment_id": result.get("payment_id", "demo"),
-            "plan": req.plan_id,
-        }
-
-    raise HTTPException(status_code=400, detail="Payment verification failed")
+    raise HTTPException(status_code=503, detail=_NOT_ENABLED)
 
 
 @router.get("/subscription")
 async def get_subscription(
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_billing_role),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get current subscription status for the authenticated doctor."""
+    """Get current subscription status for the authenticated clinic."""
     result = await db.execute(
         select(Subscription).where(Subscription.doctor_id == doctor.id)
     )
@@ -141,13 +96,15 @@ async def get_subscription(
             "doctor_id": str(doctor.id),
             "status": "inactive",
             "plan": None,
-            "message": "No active subscription. Choose a plan to get started.",
+            "payments_enabled": PAYMENTS_ENABLED,
+            "message": "No active subscription.",
         }
 
     return {
         "doctor_id": str(doctor.id),
         "status": sub.status.value,
-        "plan": sub.plan_tier.value,
+        "plan": sub.plan.value,
+        "payments_enabled": PAYMENTS_ENABLED,
         "current_period_start": sub.current_period_start.isoformat() if sub.current_period_start else None,
         "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None,
     }
@@ -155,19 +112,19 @@ async def get_subscription(
 
 @router.post("/webhook")
 async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """Razorpay webhook receiver with signature verification.
+    """Razorpay webhook receiver. Fails closed without a configured secret."""
+    if not razorpay_service.webhook_secret:
+        raise HTTPException(status_code=503, detail="Payment webhook not configured")
 
-    Handles: payment.captured, payment.failed,
-    subscription.activated, subscription.cancelled, subscription.charged.
-    Updates subscription status in the database.
-    """
     body = await request.body()
     signature = request.headers.get("X-Razorpay-Signature", "")
-
     if not razorpay_service.verify_webhook_signature(body, signature):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
     event_type = payload.get("event", "")
     event_payload = payload.get("payload", {})
 
@@ -177,10 +134,9 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
 
     if result["action"] == "activate_subscription" and doctor_id:
         try:
-            doctor_uuid = UUID(doctor_id)
             await db.execute(
                 update(Subscription)
-                .where(Subscription.doctor_id == doctor_uuid)
+                .where(Subscription.doctor_id == UUID(doctor_id))
                 .values(status=SubscriptionStatus.ACTIVE)
             )
             await db.commit()
@@ -189,13 +145,12 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
             logger.exception("Failed to activate subscription for %s", doctor_id)
 
     elif result["action"] == "notify_payment_failure":
-        logger.warning("Payment failed for doctor %s: %s", doctor_id, result.get("reason"))
+        logger.warning("Payment failed for doctor %s", doctor_id)
         if doctor_id:
             try:
-                doctor_uuid = UUID(doctor_id)
                 await db.execute(
                     update(Subscription)
-                    .where(Subscription.doctor_id == doctor_uuid)
+                    .where(Subscription.doctor_id == UUID(doctor_id))
                     .values(status=SubscriptionStatus.PAST_DUE)
                 )
                 await db.commit()
@@ -224,8 +179,9 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
 
 @router.get("/status")
 async def payment_status():
-    """Check if payment integration is active."""
+    """Report whether paid checkout is available."""
     return {
+        "payments_enabled": PAYMENTS_ENABLED,
         "razorpay_connected": razorpay_service.is_connected,
         "plans_available": len(PLANS),
     }

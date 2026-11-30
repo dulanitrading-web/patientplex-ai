@@ -17,7 +17,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.auth import get_current_doctor
+from app.api.v1.auth import get_current_doctor, require_billing_role
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.doctor import Doctor
@@ -386,6 +386,14 @@ async def whatsapp_status(doctor: Doctor = Depends(get_current_doctor)):
 # Razorpay
 # ---------------------------------------------------------------------------
 
+# Paid checkout is deferred until Razorpay activation is approved. These
+# endpoints authenticate the caller (owner/admin only) and answer 503 instead of
+# creating live orders or activating plans. The previous implementation went
+# live as soon as keys were set and never checked that a verified order was
+# created for the caller's clinic.
+_PAYMENTS_NOT_ENABLED = "Payments are not enabled yet. Paid checkout is not available."
+
+
 class CreateOrderRequest(BaseModel):
     plan: str  # STARTER, GROWTH, ENTERPRISE
 
@@ -393,135 +401,18 @@ class CreateOrderRequest(BaseModel):
 @router.post("/razorpay/create-order")
 async def create_razorpay_order(
     body: CreateOrderRequest,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_billing_role),
 ):
-    """Create a Razorpay order for subscription payment."""
-    if not settings.RAZORPAY_KEY_ID or not settings.RAZORPAY_KEY_SECRET:
-        raise HTTPException(status_code=400, detail="Razorpay not configured")
-
-    import razorpay
-
-    plan_prices = {
-        "STARTER": 999900,      # ₹9,999 in paise
-        "GROWTH": 2499900,      # ₹24,999 in paise
-        "ENTERPRISE": 4999900,  # ₹49,999 in paise
-    }
-
-    amount = plan_prices.get(body.plan.upper())
-    if not amount:
-        raise HTTPException(status_code=400, detail=f"Invalid plan: {body.plan}")
-
-    try:
-        client = razorpay.Client(
-            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-        )
-
-        order = client.order.create({
-            "amount": amount,
-            "currency": "INR",
-            "receipt": f"pp_{doctor.id}_{body.plan.lower()}",
-            "notes": {
-                "doctor_id": str(doctor.id),
-                "plan": body.plan,
-                "email": doctor.email,
-            },
-        })
-
-        return {
-            "order_id": order["id"],
-            "amount": amount,
-            "currency": "INR",
-            "key_id": settings.RAZORPAY_KEY_ID,
-            "prefill": {
-                "name": doctor.full_name,
-                "email": doctor.email,
-                "contact": doctor.phone,
-            },
-        }
-
-    except Exception as exc:
-        logger.error("Razorpay order creation failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Payment error: {str(exc)}")
+    """Create a Razorpay order for subscription payment (deferred: 503)."""
+    raise HTTPException(status_code=503, detail=_PAYMENTS_NOT_ENABLED)
 
 
 @router.post("/razorpay/verify")
 async def verify_razorpay_payment(
-    request: Request,
-    doctor: Doctor = Depends(get_current_doctor),
-    db: AsyncSession = Depends(get_db),
+    doctor: Doctor = Depends(require_billing_role),
 ):
-    """Verify Razorpay payment signature and activate subscription."""
-    if not settings.RAZORPAY_KEY_ID or not settings.RAZORPAY_KEY_SECRET:
-        raise HTTPException(status_code=400, detail="Razorpay not configured")
-
-    import razorpay
-
-    body = await request.json()
-    payment_id = body.get("razorpay_payment_id")
-    order_id = body.get("razorpay_order_id")
-    signature = body.get("razorpay_signature")
-
-    if not all([payment_id, order_id, signature]):
-        raise HTTPException(status_code=400, detail="Missing payment details")
-
-    try:
-        client = razorpay.Client(
-            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
-        )
-
-        # Verify signature
-        client.utility.verify_payment_signature({
-            "razorpay_payment_id": payment_id,
-            "razorpay_order_id": order_id,
-            "razorpay_signature": signature,
-        })
-
-        # Payment verified — activate subscription
-        # Get order details for plan info
-        order = client.order.fetch(order_id)
-        plan = order.get("notes", {}).get("plan", "STARTER")
-
-        # Update subscription in DB
-        from app.models.billing import Subscription
-        from sqlalchemy import select as sa_select
-        from datetime import datetime, timedelta, timezone
-
-        result = await db.execute(
-            sa_select(Subscription).where(Subscription.doctor_id == doctor.id)
-        )
-        sub = result.scalar_one_or_none()
-
-        if sub:
-            sub.plan = plan
-            sub.status = "ACTIVE"
-            sub.price_inr = order.get("amount", 0) // 100
-            sub.current_period_end = datetime.now(timezone.utc) + timedelta(days=30)
-            sub.razorpay_payment_id = payment_id
-            sub.razorpay_order_id = order_id
-        else:
-            # Create new subscription record
-            sub = Subscription(
-                doctor_id=doctor.id,
-                plan=plan,
-                status="ACTIVE",
-                price_inr=order.get("amount", 0) // 100,
-                current_period_end=datetime.now(timezone.utc) + timedelta(days=30),
-            )
-            db.add(sub)
-
-        await db.commit()
-
-        return {
-            "status": "success",
-            "plan": plan,
-            "message": f"Payment verified. {plan} plan activated!",
-        }
-
-    except razorpay.errors.SignatureVerificationError:
-        raise HTTPException(status_code=400, detail="Payment signature verification failed")
-    except Exception as exc:
-        logger.error("Payment verification failed: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+    """Verify a Razorpay payment and activate a plan (deferred: 503)."""
+    raise HTTPException(status_code=503, detail=_PAYMENTS_NOT_ENABLED)
 
 
 # ---------------------------------------------------------------------------
