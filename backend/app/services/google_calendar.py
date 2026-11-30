@@ -85,12 +85,14 @@ class GoogleCalendarService:
 
         return build("calendar", "v3", credentials=creds)
 
-    async def get_auth_url(self, doctor_id: str) -> str:
+    async def get_auth_url(self, doctor_id: str, state: str) -> str:
         """Generate a Google OAuth consent URL.
 
         Args:
-            doctor_id: The doctor's UUID, passed as OAuth ``state`` so the
-                callback can associate the tokens with the correct account.
+            doctor_id: The doctor's UUID (keys the PKCE verifier).
+            state: Signed OAuth ``state`` token. Never pass the raw doctor id:
+                a raw doctor id lets anyone bind their Google account to
+                another clinic.
 
         Returns:
             The authorization URL the frontend should redirect the doctor to.
@@ -99,7 +101,7 @@ class GoogleCalendarService:
         auth_url, _ = flow.authorization_url(
             access_type="offline",
             prompt="consent",
-            state=doctor_id,
+            state=state,
         )
 
         # Store the PKCE code_verifier so handle_callback can use it
