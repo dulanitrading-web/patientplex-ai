@@ -5,15 +5,21 @@ and auto-optimization on a schedule using APScheduler.
 
 Usage:
     python -m app.workers
+
+If this worker is deployed, set RUN_SCHEDULER=false on the web service so the
+web processes do not also run the in-app scheduler. Jobs share run-guard
+names with the web scheduler and cron endpoints, so they never overlap.
 """
 
 import asyncio
+from functools import partial
 import logging
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.core.job_lock import run_exclusive
 from app.db.session import async_session_factory
 from app.services.reminder_service import ReminderService
 
@@ -24,29 +30,37 @@ logger = logging.getLogger("patientplex.workers")
 async def run_reminders():
     """Check for upcoming appointments and send WhatsApp reminders."""
     logger.info("Running reminder check...")
-    async with async_session_factory() as db:
-        service = ReminderService()
-        summary = await service.check_and_send_reminders(db)
-        logger.info("Reminders sent: %s", summary)
+
+    async def _job():
+        async with async_session_factory() as db:
+            service = ReminderService()
+            summary = await service.check_and_send_reminders(db)
+            logger.info("Reminders sent: %s", summary)
+
+    # Same lock name as the web scheduler and /cron/reminders: never overlap.
+    await run_exclusive("reminders", _job)
 
 
 async def run_no_show_check():
     """Mark past appointments without attendance as no-shows."""
     logger.info("Running no-show check...")
-    async with async_session_factory() as db:
-        service = ReminderService()
-        count = await service.mark_no_shows(db)
-        logger.info("Marked %d appointments as no-show", count)
+
+    async def _job():
+        async with async_session_factory() as db:
+            service = ReminderService()
+            count = await service.mark_no_shows(db)
+            logger.info("Marked %d appointments as no-show", count)
+
+    # Shares the reminders lock: both mark no-shows, and concurrent marking
+    # would double count patient no-show history.
+    await run_exclusive("reminders", _job)
 
 
 async def run_campaign_sync():
     """Sync campaign performance metrics from ad platforms."""
-    logger.info("Running campaign performance sync...")
-    from app.services.ad_sync import sync_all_connected
+    from app.main import _sync_campaigns
 
-    async with async_session_factory() as db:
-        summary = await sync_all_connected(db)
-    logger.info("Campaign sync complete — %s", {k: v for k, v in summary.items() if k != "errors"})
+    await run_exclusive("campaign_sync", _sync_campaigns)
 
 
 async def run_optimization():
@@ -116,7 +130,7 @@ async def run_cache_warmup():
 
 def create_scheduler() -> AsyncIOScheduler:
     """Create and configure the APScheduler instance."""
-    scheduler = AsyncIOScheduler()
+    scheduler = AsyncIOScheduler(job_defaults={"max_instances": 1, "coalesce": True, "misfire_grace_time": 300})
 
     # ── Appointment management ──
 
@@ -151,7 +165,7 @@ def create_scheduler() -> AsyncIOScheduler:
 
     # Run optimization daily at 6 AM IST (00:30 UTC)
     scheduler.add_job(
-        run_optimization,
+        partial(run_exclusive, "daily_optimization", run_optimization),
         trigger=CronTrigger(hour=0, minute=30),
         id="daily_optimization",
         name="Daily Campaign Optimization",
@@ -162,7 +176,7 @@ def create_scheduler() -> AsyncIOScheduler:
 
     # Cache warmup every 4 hours (after campaign sync)
     scheduler.add_job(
-        run_cache_warmup,
+        partial(run_exclusive, "cache_warmup", run_cache_warmup),
         trigger=IntervalTrigger(hours=4, start_date="2024-01-01 00:15:00"),  # 15 min after sync
         id="cache_warmup",
         name="Analytics Cache Warmup",

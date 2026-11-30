@@ -1,10 +1,11 @@
 """Appointment management endpoints for the doctor dashboard."""
 
+import logging
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,14 @@ from app.models.clinic_staff import ClinicStaff
 from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
 from app.services.reporting_period import clinic_today, reporting_period
+from app.services.patient_records import (
+    apply_outcome_to_patient,
+    normalize_phone,
+    transition_allowed,
+    upsert_patient,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/appointments", tags=["appointments"])
 
@@ -36,6 +45,22 @@ class BookAppointmentRequest(BaseModel):
     notes: str | None = None
     patient_email: str | None = None
     staff_id: UUID | None = None
+
+    @field_validator("patient_name", "treatment")
+    @classmethod
+    def _required_text(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("This field is required")
+        return v
+
+    @field_validator("patient_phone")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        normalized = normalize_phone(v)
+        if normalized is None:
+            raise ValueError("Enter a valid phone number")
+        return normalized
 
 
 @router.post("/book")
@@ -103,13 +128,21 @@ async def book_appointment(
     db.add(appointment)
     await db.flush()
 
+    # Link the booking to the clinic's patient record (creates it for walk-ins,
+    # reuses the lead captured from an ad/website form).
+    await upsert_patient(
+        db, doctor.id, body.patient_phone, body.patient_name,
+        email=body.patient_email, source=body.source,
+    )
+
     # Track as a conversion in the funnel
     try:
         from app.services.conversion_bridge import ConversionBridge
         bridge = ConversionBridge(db)
-        await bridge.track_appointment_booked(appointment)
-    except Exception:
-        pass  # Don't fail the booking if tracking fails
+        async with db.begin_nested():  # a tracking failure must not poison the booking
+            await bridge.track_appointment_booked(appointment)
+    except Exception as exc:
+        logger.warning("Booking conversion tracking failed: %s", type(exc).__name__)
 
     await db.commit()
 
@@ -325,6 +358,24 @@ async def update_appointment_status(
 
     if (body.revenue_amount is not None or body.treatment_done) and body.status != AppointmentStatus.ATTENDED:
         raise HTTPException(status_code=422, detail="Treatment and revenue require an attended appointment")
+
+    old_status = appointment.status
+    old_revenue = appointment.revenue_amount
+    if not transition_allowed(old_status, body.status):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot change a {old_status.value} appointment to {body.status.value}",
+        )
+    if body.status != old_status and body.status in (AppointmentStatus.ATTENDED, AppointmentStatus.NO_SHOW):
+        from app.services.reminder_service import appointment_datetime, clinic_tz
+
+        starts_at = appointment_datetime(appointment.appointment_date, appointment.appointment_time)
+        now = datetime.now(timezone.utc)
+        if body.status == AppointmentStatus.NO_SHOW and starts_at > now:
+            raise HTTPException(status_code=409, detail="Cannot mark a no-show before the appointment time")
+        if body.status == AppointmentStatus.ATTENDED and appointment.appointment_date > now.astimezone(clinic_tz()).date():
+            raise HTTPException(status_code=409, detail="Cannot check in a patient for a future date")
+
     appointment.status = body.status
     if body.notes:
         appointment.notes = body.notes
@@ -332,6 +383,27 @@ async def update_appointment_status(
         appointment.revenue_amount = body.revenue_amount
     if body.treatment_done:
         appointment.treatment_done = body.treatment_done
+
+    # Keep the patient's visit / no-show / revenue history in step.
+    await apply_outcome_to_patient(db, appointment, old_status, old_revenue)
+    if body.status != old_status and body.status in (AppointmentStatus.ATTENDED, AppointmentStatus.NO_SHOW):
+        try:
+            from app.models.call_log import ConversionStage
+            from app.services.conversion_tracker import ConversionTracker
+
+            async with db.begin_nested():
+                await ConversionTracker(db).track(
+                    doctor_id=doctor.id,
+                    stage=ConversionStage.PATIENT_ATTENDED if body.status == AppointmentStatus.ATTENDED
+                    else ConversionStage.PATIENT_NO_SHOW,
+                    source_channel=(appointment.source or "unknown").lower()[:50],
+                    patient_phone=appointment.patient_phone,
+                    appointment_id=appointment.id,
+                    treatment=appointment.treatment_done or appointment.treatment,
+                    revenue_inr=appointment.revenue_amount,
+                )
+        except Exception as exc:
+            logger.warning("Outcome conversion tracking failed: %s", type(exc).__name__)
     await db.commit()
 
     return {"message": f"Appointment marked as {body.status.value}", "appointment": _serialize_appointment(appointment)}

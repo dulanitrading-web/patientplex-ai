@@ -11,7 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,17 +20,38 @@ from app.db.session import get_db
 from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
 from app.models.patient import Patient
+from app.services.patient_records import find_patient, normalize_phone, same_number
 
 router = APIRouter(prefix="/patients", tags=["patients"])
 
 
 class PatientCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=255)
     phone: str
     email: str | None = None
-    source: str = "Walk-in"
+    source: str = Field(default="Walk-in", max_length=50)
     notes: str | None = None
     tags: list[str] | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        normalized = normalize_phone(v)
+        if normalized is None:
+            raise ValueError("Enter a valid phone number")
+        return normalized
+
+
+async def _patient_appointments(db: AsyncSession, doctor_id, patient: Patient) -> list[Appointment]:
+    """Appointments for this patient, matched on the phone's last 10 digits so
+    bookings saved in another format (e.g. without +91) are still linked."""
+    digits = "".join(ch for ch in patient.phone if ch.isdigit())
+    rows = await db.scalars(
+        select(Appointment).where(
+            and_(Appointment.doctor_id == doctor_id, Appointment.patient_phone.contains(digits[-10:]))
+        ).order_by(Appointment.appointment_date.desc())
+    )
+    return [a for a in rows if same_number(a.patient_phone, patient.phone)]
 
 
 class PatientUpdate(BaseModel):
@@ -201,12 +222,8 @@ async def create_patient(
 ):
     """Create a new patient record."""
     # Check if patient with this phone already exists
-    existing = await db.execute(
-        select(Patient).where(
-            and_(Patient.doctor_id == doctor.id, Patient.phone == body.phone)
-        )
-    )
-    if existing.scalar_one_or_none():
+    existing = await find_patient(db, doctor.id, body.phone)
+    if existing is not None:
         raise HTTPException(status_code=400, detail="Patient with this phone number already exists")
 
     patient = Patient(
@@ -240,15 +257,7 @@ async def get_patient(
         raise HTTPException(status_code=404, detail="Patient not found")
 
     # Get appointment history
-    appt_result = await db.execute(
-        select(Appointment).where(
-            and_(
-                Appointment.doctor_id == doctor.id,
-                Appointment.patient_phone == patient.phone,
-            )
-        ).order_by(Appointment.appointment_date.desc())
-    )
-    appointments = appt_result.scalars().all()
+    appointments = await _patient_appointments(db, doctor.id, patient)
 
     return {
         **_serialize_patient(patient),
@@ -307,12 +316,7 @@ async def export_patient_appointments(
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    appt_result = await db.execute(
-        select(Appointment).where(
-            and_(Appointment.doctor_id == doctor.id, Appointment.patient_phone == patient.phone)
-        ).order_by(Appointment.appointment_date.desc())
-    )
-    appointments = appt_result.scalars().all()
+    appointments = await _patient_appointments(db, doctor.id, patient)
 
     output = io.StringIO()
     writer = csv.writer(output)

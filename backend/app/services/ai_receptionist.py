@@ -37,6 +37,10 @@ logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "2.0.0"
 
+# Exact-message keywords (case-insensitive) for WhatsApp marketing consent.
+OPT_OUT_KEYWORDS = {"STOP", "UNSUBSCRIBE", "STOP ALL", "OPT OUT", "OPTOUT", "BAND KARO"}
+OPT_IN_KEYWORDS = {"START", "SUBSCRIBE", "UNSTOP"}
+
 
 # ─── Intent Classification ───────────────────────────────────────────────────
 
@@ -243,6 +247,14 @@ CLAUDE_TOOLS = [
 _CLAUDE_FALLBACK_MARKER = "__CLAUDE_API_UNAVAILABLE__"
 
 
+class HumanHandoffActive(Exception):
+    """The patient is being handled by clinic staff; the AI must not reply."""
+
+    def __init__(self, conversation_id):
+        super().__init__("conversation escalated to clinic staff")
+        self.conversation_id = conversation_id
+
+
 class AIReceptionist:
     """Manages a conversational booking flow between a patient and a doctor's AI.
 
@@ -266,7 +278,30 @@ class AIReceptionist:
         4. Calls Claude with conversation history + tools
         5. If Claude is down, uses rule-based fallback
         6. Returns the final response text
+
+        Raises HumanHandoffActive when the conversation has been handed to
+        clinic staff: the message is stored (and committed) for them and the
+        caller must not send any automatic reply.
         """
+        # Consent keywords are honoured even during a human handoff.
+        opt_reply = await self._handle_opt_keywords(patient_phone, incoming_message)
+        if opt_reply is not None:
+            return opt_reply
+
+        escalated = await self._find_escalated_conversation(patient_phone)
+        if escalated is not None:
+            escalated.messages = (escalated.messages or []) + [{
+                "role": "user",
+                "content": incoming_message,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "awaiting_staff": True,
+            }]
+            escalated.updated_at = datetime.now(timezone.utc)
+            await self.db.commit()
+            logger.info("Message stored for staff on escalated conversation %s; AI reply suppressed", escalated.id)
+            raise HumanHandoffActive(escalated.id)
+
+
         conversation = await self._get_or_create_conversation(patient_phone)
 
         # Classify intent and urgency
@@ -406,6 +441,47 @@ class AIReceptionist:
             f"Dr. {doctor.full_name} ke saath appointment book karna hai? "
             f"Batayein kaunsi treatment chahiye!"
         )
+
+    async def _find_escalated_conversation(self, patient_phone: str) -> Conversation | None:
+        """The patient's open human-handoff conversation, if any."""
+        return await self.db.scalar(
+            select(Conversation).where(
+                and_(
+                    Conversation.doctor_id == self.doctor.id,
+                    Conversation.patient_phone == patient_phone,
+                    Conversation.status == ConversationStatus.ESCALATED,
+                )
+            ).order_by(Conversation.updated_at.desc()).limit(1)
+        )
+
+    async def _handle_opt_keywords(self, patient_phone: str, message: str) -> str | None:
+        """Record a marketing opt-out (STOP) or opt-in (START) from the patient."""
+        keyword = message.strip().strip(".!").upper()
+        if keyword in OPT_OUT_KEYWORDS:
+            opt_out = True
+        elif keyword in OPT_IN_KEYWORDS:
+            opt_out = False
+        else:
+            return None
+
+        from app.services.patient_records import find_patient, upsert_patient
+
+        patient = await find_patient(self.db, self.doctor.id, patient_phone)
+        if patient is None and opt_out:
+            # Remember the choice even before the person is a known patient.
+            patient, _ = await upsert_patient(self.db, self.doctor.id, patient_phone, None, source="WhatsApp")
+        if patient is not None:
+            patient.whatsapp_opt_out = opt_out
+            patient.opted_out_at = datetime.now(timezone.utc) if opt_out else None
+        await self.db.commit()
+        logger.info("WhatsApp marketing %s recorded", "opt-out" if opt_out else "opt-in")
+        clinic = self.doctor.clinic_name or "the clinic"
+        if opt_out:
+            return (
+                f"You will no longer receive offers or reminders-to-rebook from {clinic}. "
+                f"Appointment messages you ask for will still reach you. Reply START to subscribe again."
+            )
+        return f"Thank you! You will again receive updates from {clinic}. Reply STOP anytime to opt out."
 
     async def _get_or_create_conversation(self, patient_phone: str) -> Conversation:
         """Find active conversation or create a new one."""
@@ -701,8 +777,14 @@ class AIReceptionist:
         """Escalate the conversation to a human staff member."""
         reason = tool_input.get("reason", "Patient requested human assistance")
 
-        # Update conversation status
+        # Update conversation status and leave a note staff can see in the thread
         conversation.status = ConversationStatus.ESCALATED
+        conversation.messages = (conversation.messages or []) + [{
+            "role": "system",
+            "content": f"Handed to clinic staff: {reason}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "escalated",
+        }]
         await self.db.flush()
 
         # Notify the doctor via WhatsApp
@@ -721,10 +803,7 @@ class AIReceptionist:
             except Exception as exc:
                 logger.error("Failed to notify doctor about escalation: %s", type(exc).__name__)
 
-        logger.info(
-            "Conversation %s escalated to human",
-            conversation.id,
-        )
+        logger.info("Conversation %s escalated to clinic staff", conversation.id)
         return json.dumps({
             "escalated": True,
             "message": "Escalated to clinic staff. They will be notified immediately.",
@@ -800,6 +879,15 @@ class AIReceptionist:
         )
         if not booking.get("success"):
             return json.dumps({"success": False, "error": booking.get("error", "Slot is not available")})
+
+        # Link the AI booking to the clinic's patient record.
+        try:
+            from app.services.patient_records import upsert_patient
+
+            async with self.db.begin_nested():
+                await upsert_patient(self.db, self.doctor.id, patient_phone, patient_name, source="WhatsApp")
+        except Exception as exc:
+            logger.warning("Patient record link failed after AI booking: %s", type(exc).__name__)
 
         return json.dumps({
             "success": True,
