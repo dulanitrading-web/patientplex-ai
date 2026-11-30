@@ -13,6 +13,7 @@ from app.db.session import get_db
 from app.models.clinic_staff import ClinicStaff
 from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
+from app.services.reporting_period import clinic_today, reporting_period
 
 router = APIRouter(prefix="/appointments", tags=["appointments"])
 
@@ -183,8 +184,8 @@ async def today_appointments(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get all of today's appointments."""
-    today = date.today()
+    """Get all of today's appointments (today in the clinic's timezone)."""
+    today = clinic_today()
     result = await db.execute(
         select(Appointment).where(
             and_(
@@ -207,28 +208,41 @@ async def appointment_stats(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Summary statistics for appointments over a period.
+    """Appointments scheduled in the last ``days`` clinic-local days (today included).
 
-    Returns: total booked, attended, no-show, cancelled, attendance rate,
-    breakdown by treatment, and daily trend.
+    total_booked / attended / no_show / cancelled count appointments whose
+    appointment_date falls in the period. ``upcoming`` counts confirmed or
+    reminded appointments from today onward and is not period-bound.
+    Revenue is the recorded appointments.revenue_amount on attended visits.
     """
-    since = date.today() - timedelta(days=days)
+    period = reporting_period(days)
 
     result = await db.execute(
         select(Appointment).where(
             and_(
                 Appointment.doctor_id == doctor.id,
-                Appointment.appointment_date >= since,
+                Appointment.appointment_date >= period.start_date,
+                Appointment.appointment_date <= period.end_date,
             )
         )
     )
     appointments = result.scalars().all()
 
+    upcoming = (await db.execute(
+        select(func.count(Appointment.id)).where(
+            and_(
+                Appointment.doctor_id == doctor.id,
+                Appointment.appointment_date >= period.end_date,
+                Appointment.status.in_([AppointmentStatus.CONFIRMED, AppointmentStatus.REMINDED]),
+            )
+        )
+    )).scalar() or 0
+
     total = len(appointments)
     by_status: dict[str, int] = {}
     by_treatment: dict[str, int] = {}
     appointment_value = 0.0  # Sum of revenue_amount on attended appointments
-    revenue_recorded_count = 0  # How many attended appointments have a revenue_amount
+    revenue_recorded_count = 0  # Attended appointments with a revenue_amount (0 included)
     attended_without_revenue = 0  # Attended but no revenue_amount recorded
 
     for a in appointments:
@@ -236,9 +250,8 @@ async def appointment_stats(
         by_status[status_key] = by_status.get(status_key, 0) + 1
         by_treatment[a.treatment] = by_treatment.get(a.treatment, 0) + 1
         if a.status == AppointmentStatus.ATTENDED:
-            rev = getattr(a, "revenue_amount", None)
-            if rev is not None and rev > 0:
-                appointment_value += rev
+            if a.revenue_amount is not None:
+                appointment_value += a.revenue_amount
                 revenue_recorded_count += 1
             else:
                 attended_without_revenue += 1
@@ -246,29 +259,29 @@ async def appointment_stats(
     attended = by_status.get("ATTENDED", 0)
     no_show = by_status.get("NO_SHOW", 0)
     cancelled = by_status.get("CANCELLED", 0)
-    confirmed = by_status.get("CONFIRMED", 0) + by_status.get("REMINDED", 0)
 
     completed = attended + no_show  # Appointments past their time
     attendance_rate = round((attended / completed * 100), 1) if completed > 0 else None
     cancellation_rate = round((cancelled / total * 100), 1) if total > 0 else None
 
-    # Distinguish "measured zero" (all attended have revenue_amount=0)
-    # from "unavailable" (no attended appointments, or none have revenue recorded).
+    # "Measured zero" (attended visits all have revenue_amount recorded, or
+    # there were no attended visits) vs "unavailable" (attended visits exist
+    # but none has revenue recorded).
     revenue_available = revenue_recorded_count > 0 or attended == 0
 
     return {
-        "period_days": days,
+        **period.as_dict(),
         "total_booked": total,
         "attended": attended,
         "no_show": no_show,
         "cancelled": cancelled,
-        "upcoming": confirmed,
+        "upcoming": upcoming,
         "attendance_rate": attendance_rate,
         "cancellation_rate": cancellation_rate,
         "by_treatment": by_treatment,
         "by_status": by_status,
         # Revenue breakdown
-        "total_revenue": appointment_value,
+        "total_revenue": round(appointment_value, 2),
         "revenue_recorded_count": revenue_recorded_count,
         "attended_without_revenue": attended_without_revenue,
         "revenue_available": revenue_available,
