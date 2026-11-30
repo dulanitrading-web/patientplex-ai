@@ -7,7 +7,7 @@ Provides:
 - Full conversion funnel: ad_click → whatsapp_start → booking → attended → revenue
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,27 +89,49 @@ async def track_revenue(
 
 
 # ─── Reporting ───
+#
+# Reporting endpoints always answer 200 with a ``status`` field
+# (ok | not_configured | credential_invalid | credential_expired |
+# permission_denied | provider_error) so the UI can show the real state and a
+# recovery action. Non-ok answers are marked no-store so a fixed configuration
+# shows up on the next refresh instead of a cached failure.
+
+
+def _respond(result: dict, response: Response) -> dict:
+    if result.get("status") != "ok":
+        response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@router.get("/status")
+async def get_reporting_status(
+    response: Response,
+    doctor: Doctor = Depends(get_current_doctor),
+):
+    """Which GA4 reporting settings are configured (names only, no values)."""
+    response.headers["Cache-Control"] = "no-store"
+    return ga4_service.status()
+
 
 @router.get("/report")
 async def get_analytics_report(
-    date_range: str = "30daysAgo",
+    response: Response,
+    date_range: str = Query("30daysAgo", pattern=r"^\d{1,3}daysAgo$"),
     doctor: Doctor = Depends(get_current_doctor),
 ):
-    """Pull an analytics report from GA4 Data API.
+    """Pull an analytics report from the GA4 Data API.
 
-    Returns: active users, sessions, conversions, revenue,
-    top sources, top pages, and conversion funnel metrics.
-    Returns an availability status when GA4 data cannot be retrieved.
+    On status == "ok": metrics, top_sources, top_pages, conversion_funnel and
+    has_data (False means GA4 genuinely recorded no traffic in the period).
+    Otherwise: message, reason, missing (setting names) and action.
     """
-    return await ga4_service.get_report(date_range=date_range)
+    return _respond(await ga4_service.get_report(date_range=date_range), response)
 
 
 @router.get("/realtime")
 async def get_realtime(
+    response: Response,
     doctor: Doctor = Depends(get_current_doctor),
 ):
-    """Get realtime active users from GA4.
-
-    Returns current active visitors, top pages, and top sources.
-    """
-    return await ga4_service.get_realtime_report()
+    """Active users in the last 30 minutes, or a status explaining why not."""
+    return _respond(await ga4_service.get_realtime_report(), response)

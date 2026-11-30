@@ -133,7 +133,17 @@ class Settings(BaseSettings):
     # Google Analytics 4
     GA4_MEASUREMENT_ID: str = ""      # G-XXXXXXXXXX
     GA4_API_SECRET: str = ""          # Measurement Protocol API secret
-    GA4_PROPERTY_ID: str = ""         # GA4 property ID for Data API reporting
+    GA4_PROPERTY_ID: str = ""         # GA4 property ID for Data API reporting (numeric)
+    # GA4 Data API credentials, checked in this order (see ga4_credentials.py):
+    #  1. GA4_SERVICE_ACCOUNT_JSON - service account key (raw JSON or base64).
+    #     Preferred: access tokens are minted and renewed automatically.
+    #  2. GA4_OAUTH_REFRESH_TOKEN - refresh token issued to GOOGLE_CLIENT_ID /
+    #     GOOGLE_CLIENT_SECRET with the analytics.readonly scope.
+    #  3. GA4_OAUTH_TOKEN - LEGACY last resort: a raw OAuth *access* token.
+    #     It expires after ~1 hour and cannot be renewed by the server.
+    GA4_SERVICE_ACCOUNT_JSON: str = ""
+    GA4_OAUTH_REFRESH_TOKEN: str = ""
+    GA4_OAUTH_TOKEN: str = ""
 
     # Email (appointment confirmations, reminders, digests)
     # Supports SMTP (Gmail, Zoho, any SMTP) or Resend API

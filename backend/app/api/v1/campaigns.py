@@ -569,6 +569,9 @@ async def campaign_overview(
     ) if total_spend > 0 and estimated_revenue > 0 else None
 
     return {
+        # Campaign counters are cumulative per campaign (no per-day rows), so
+        # these totals are all-time and cannot be filtered by a date range.
+        "scope": "lifetime",
         "total_campaigns": len(campaigns),
         "active_campaigns": active_count,
         "total_spend": total_spend,

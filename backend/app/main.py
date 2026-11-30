@@ -206,7 +206,13 @@ app.add_middleware(
 async def add_cache_headers(request: Request, call_next):
     """Add Cache-Control headers on read-only GET endpoints to reduce DB load."""
     response = await call_next(request)
-    if request.method == "GET" and "/api/v1/" in request.url.path:
+    # Routes that set their own Cache-Control (e.g. no-store on GA4 failures)
+    # keep it, so error states are never served from a browser cache.
+    if (
+        request.method == "GET"
+        and "/api/v1/" in request.url.path
+        and "cache-control" not in response.headers
+    ):
         path = request.url.path
         # Cache campaign overview and stats for 5 minutes
         if any(p in path for p in ["/campaigns/overview", "/appointments/stats", "/patients/stats", "/ga4/", "/gmb/"]):
