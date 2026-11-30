@@ -165,6 +165,15 @@ for idx_name, cols in [
     cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON message_deliveries ({cols})')
 print('  ✓ message_deliveries table — OK')
 
+# Migration 011: WhatsApp marketing consent + last automated outreach
+for col_sql in [
+    "ADD COLUMN IF NOT EXISTS whatsapp_opt_out BOOLEAN NOT NULL DEFAULT FALSE",
+    "ADD COLUMN IF NOT EXISTS opted_out_at TIMESTAMPTZ",
+    "ADD COLUMN IF NOT EXISTS last_outreach_at TIMESTAMPTZ",
+]:
+    cur.execute(f"ALTER TABLE patients {col_sql}")
+print('  ✓ patients consent/outreach columns — OK')
+
 cur.execute("""
     SELECT a.atttypid = 'staff_role_enum'::regtype
     FROM pg_attribute a

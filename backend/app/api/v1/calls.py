@@ -236,12 +236,15 @@ async def handle_incoming_sms(
     logger.info("Doctor lookup for %s: %s", to_number, doctor.clinic_name if doctor else "NOT FOUND")
 
     if doctor:
+        from app.services.ai_receptionist import AIReceptionist, HumanHandoffActive
         try:
-            from app.services.ai_receptionist import AIReceptionist
             receptionist = AIReceptionist(doctor, db)
             response_text = await receptionist.process_message(sender, body)
+        except HumanHandoffActive:
+            # Clinic staff are handling this patient: no automatic SMS reply.
+            return Response(content="<Response></Response>", media_type="application/xml")
         except Exception as exc:
-            logger.error("AI receptionist error: %s", exc)
+            logger.error("AI receptionist error: %s", type(exc).__name__)
             response_text = f"Thank you for reaching out to {doctor.clinic_name or 'our clinic'}. We'll get back to you shortly."
     else:
         response_text = "Thank you for your message. We'll get back to you shortly."

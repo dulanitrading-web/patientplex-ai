@@ -7,7 +7,7 @@ Tracks: acquisition source, all appointments, treatments, revenue, lifetime valu
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -47,6 +47,13 @@ class Patient(Base):
 
     # Tags for segmentation
     tags: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
+
+    # WhatsApp marketing consent: set when the patient replies STOP. Automated
+    # outreach (slot filler, win-back, review requests) skips opted-out patients.
+    whatsapp_opt_out: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Last automated outreach message, so repeated agent runs do not re-message.
+    last_outreach_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(
