@@ -34,7 +34,7 @@ const expectations = {
   '/dashboard/campaigns': /Campaigns/,
   '/dashboard/campaigns/new': /Create Campaign/,
   '/dashboard/conversations': /WhatsApp Conversations/,
-  '/dashboard/conversions': /Conversion Funnel/,
+  '/dashboard/conversions': /Patient Journey Funnel/,
   '/dashboard/ga4': /GA4/,
   '/dashboard/google-business': /Google Business/,
   '/dashboard/landing-pages': /Landing Pages/,
