@@ -97,9 +97,18 @@ These are currently using default values in code but should be explicit env vars
 
 ## 🟢 NICE-TO-HAVE — Complete When Resources Allow
 
-### 11. Add Google Analytics 4 Server-Side Tracking
-- Set `GA4_API_SECRET` and `GA4_PROPERTY_ID` for Measurement Protocol
-- Currently only client-side gtag is configured
+### 11. Add Google Analytics 4 Server-Side Tracking and Reporting
+- Tracking: set `GA4_MEASUREMENT_ID` and `GA4_API_SECRET` (Measurement Protocol)
+- Reporting (GA4 Analytics page): follow INTEGRATION_SETUP_GUIDE.md section 7
+  1. Google Cloud Console → IAM & Admin → Service Accounts: create a service
+     account and a JSON key.
+  2. Google Cloud Console → APIs & Services → Library: enable
+     **Google Analytics Data API** in the same project.
+  3. GA4 → Admin → Property access management: add the service account
+     email as **Viewer**.
+  4. Render → backend → Environment: set `GA4_PROPERTY_ID` and
+     `GA4_SERVICE_ACCOUNT_JSON`; delete `GA4_OAUTH_TOKEN` (a pasted access
+     token expires in ~1 hour and is ignored by the code before this fix).
 
 ### 12. Set Up Google My Business API
 - Apply for GMB API access
