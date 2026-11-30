@@ -94,7 +94,7 @@ class BookingEngine:
         appointment_time: str,  # HH:MM
         conversation_id: uuid.UUID | None = None,
         source: str = "whatsapp",
-        exclude_appointment_id: uuid.UUID | None = None,
+        original_appointment: Appointment | None = None,
     ) -> dict:
         """Book an appointment — the main booking method.
 
@@ -132,10 +132,12 @@ class BookingEngine:
             )
         )
         # During reschedule, exclude the original appointment from duplicate check
-        if exclude_appointment_id:
-            dup_query = dup_query.where(Appointment.id != exclude_appointment_id)
+        if original_appointment is not None:
+            dup_query = dup_query.where(Appointment.id != original_appointment.id)
         dup_result = await self.db.execute(dup_query)
         existing = dup_result.scalar_one_or_none()
+        if existing and original_appointment is not None:
+            return {"success": False, "error": "Requested slot is unavailable"}
         if existing:
             logger.info(
                 "Duplicate booking detected for %s with Dr. %s on %s ~%s, returning existing appointment %s",
@@ -172,11 +174,14 @@ class BookingEngine:
 
         # Check existing local appointments with row-level lock to prevent
         # concurrent double bookings (PostgreSQL FOR UPDATE; harmless no-op on SQLite).
-        result = await self.db.execute(select(Appointment).where(
+        overlaps = select(Appointment).where(
             Appointment.doctor_id == doctor.id,
             Appointment.appointment_date == appt_date,
             Appointment.status.in_([AppointmentStatus.CONFIRMED, AppointmentStatus.REMINDED]),
-        ).with_for_update())
+        )
+        if original_appointment is not None:
+            overlaps = overlaps.where(Appointment.id != original_appointment.id)
+        result = await self.db.execute(overlaps.with_for_update())
         requested_start = hour * 60 + minute
         requested_end = requested_start + settings.SLOT_DURATION_MINUTES
         for booked in result.scalars().all():
@@ -200,7 +205,14 @@ class BookingEngine:
             confirmation_sent=False,
         )
         self.db.add(appointment)
-        await self.db.flush()
+        if original_appointment is not None:
+            original_appointment.status = AppointmentStatus.RESCHEDULED
+        try:
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            logger.error("Failed to save booking transaction")
+            return {"success": False, "error": "Could not save appointment"}
 
         # Step 2: Sync to Google Calendar (non-blocking — appointment exists locally).
         google_event_id = None
@@ -395,12 +407,12 @@ class BookingEngine:
 
         Atomic: the original appointment is only marked RESCHEDULED after the
         replacement slot has been successfully reserved. If the new slot is
-        unavailable or any write fails, the original remains CONFIRMED.
+        unavailable or the booking transaction fails, the original remains active.
         """
         result = await self.db.execute(
             select(Appointment).where(
                 and_(Appointment.id == appointment_id, Appointment.doctor_id == doctor.id)
-            )
+            ).with_for_update()
         )
         appointment = result.scalar_one_or_none()
         if not appointment:
@@ -419,15 +431,12 @@ class BookingEngine:
             appointment_time=new_time,
             conversation_id=appointment.conversation_id,
             source="reschedule",
-            exclude_appointment_id=appointment.id,
+            original_appointment=appointment,
         )
 
         if not new_booking.get("success"):
             # New slot unavailable — original remains confirmed, nothing changed
             return new_booking
-
-        # --- New slot reserved successfully: mark the original as rescheduled ---
-        appointment.status = AppointmentStatus.RESCHEDULED
 
         # Cancel the old Google Calendar event if one exists
         if appointment.google_event_id and doctor.google_calendar_connected:
@@ -440,8 +449,6 @@ class BookingEngine:
                     "Failed to delete old calendar event %s during reschedule",
                     appointment.google_event_id,
                 )
-
-        await self.db.commit()
 
         return new_booking
 
