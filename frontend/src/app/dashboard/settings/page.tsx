@@ -270,10 +270,14 @@ export default function SettingsPage() {
                 onClick={async () => {
                   setSavingProfile(true);
                   try {
-                    const updated = await updateProfile({
-                      ...profileForm,
-                      whatsapp_number: profileForm.whatsapp_number.trim() || undefined,
-                    });
+                    // Send only filled-in fields: a blank optional field (e.g. no
+                    // pincode yet) must not block saving the others.
+                    const payload = Object.fromEntries(
+                      Object.entries(profileForm)
+                        .map(([k, v]) => [k, v.trim()])
+                        .filter(([, v]) => v !== ""),
+                    );
+                    const updated = await updateProfile(payload);
                     setDoctor(updated);
                     setEditingProfile(false);
                     setWaCheck(null);
