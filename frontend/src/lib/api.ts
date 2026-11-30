@@ -374,6 +374,21 @@ export async function disconnectMetaAds() {
   return res.json();
 }
 
+// Ad platforms — read-only connection check and campaign import / re-sync.
+// Import and re-sync are the same idempotent upsert on the backend; a failed
+// sync throws (HTTP 409/502/503) and is never returned as "0 campaigns".
+export type AdPlatformKey = "google-ads" | "meta-ads";
+
+export async function checkAdPlatform(platform: AdPlatformKey) {
+  const res = await fetchWithAuth(`/integrations/${platform}/check`);
+  return res.json();
+}
+
+export async function syncAdPlatform(platform: AdPlatformKey, mode: "import-campaigns" | "resync-all") {
+  const res = await fetchWithAuth(`/integrations/${platform}/${mode}`, { method: "POST" });
+  return res.json();
+}
+
 export async function verifyWhatsApp() {
   const res = await fetchWithAuth("/integrations/whatsapp/verify", { method: "POST" });
   return res.json();

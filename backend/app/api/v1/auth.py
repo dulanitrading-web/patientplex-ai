@@ -310,10 +310,15 @@ async def get_integration_status(
     )
     active_platforms = {row[0].value for row in result.all()}
 
-    # Check credentials — per-doctor OAuth takes priority over global keys
-    # Use getattr with defaults in case columns don't exist yet in DB
-    google_ads_configured = bool(getattr(doctor, 'google_ads_connected', False)) or bool(settings.GOOGLE_ADS_DEVELOPER_TOKEN)
-    meta_ads_configured = bool(getattr(doctor, 'meta_ads_connected', False)) or bool(settings.META_APP_ID and settings.META_APP_SECRET)
+    # Ad platforms: "connected" only when the clinic's own OAuth credentials
+    # exist AND the last provider check/sync succeeded (see ad_sync.describe_state).
+    from app.services import ad_sync
+    ads_state = {
+        platform: ad_sync.describe_state(
+            doctor, platform, await ad_sync.get_sync_state(db, doctor.id, platform)
+        )
+        for platform in ad_sync.PLATFORMS
+    }
     chatgpt_ads = await check_chatgpt_ads_status()
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
     whatsapp_server_ready = bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
@@ -365,35 +370,33 @@ async def get_integration_status(
             "verified": doctor.whatsapp_verified if doctor.whatsapp_number else False,
         },
         "google_ads": {
-            "status": (
-                "connected" if getattr(doctor, 'google_ads_connected', False)
-                else ("ready" if google_ads_configured else "not_connected")
-            ),
-            "detail": (
-                f"Connected — Account {getattr(doctor, 'google_ads_customer_id', '')}" if getattr(doctor, 'google_ads_connected', False)
-                else ("MCC linked — Click Connect to link your Google Ads account" if settings.GOOGLE_ADS_DEVELOPER_TOKEN else "Click Connect to link your Google Ads account")
-            ),
+            **ads_state["GOOGLE"],
             "has_campaigns": "GOOGLE" in active_platforms,
-            "credentials_configured": google_ads_configured,
-            "doctor_connected": getattr(doctor, 'google_ads_connected', False),
+            "credentials_configured": ad_sync.server_configured("GOOGLE"),
+            "doctor_connected": ad_sync.is_connected_locally(doctor, "GOOGLE"),
         },
         "meta_ads": {
-            "status": _status("META", meta_ads_configured, getattr(doctor, 'meta_ads_connected', False)),
-            "detail": (
-                f"Connected — Ad Account {getattr(doctor, 'meta_ads_account_id', '')}" if getattr(doctor, 'meta_ads_connected', False)
-                else ("Connected — App configured" if (settings.META_APP_ID and settings.META_APP_SECRET) else "Click Connect to link your Meta Ads account")
-            ),
+            **ads_state["META"],
             "has_campaigns": "META" in active_platforms,
-            "credentials_configured": meta_ads_configured,
-            "doctor_connected": getattr(doctor, 'meta_ads_connected', False),
+            "credentials_configured": ad_sync.server_configured("META"),
+            "doctor_connected": ad_sync.is_connected_locally(doctor, "META"),
         },
         # Truthful status from a read-only GET /ad_account; "connected" only if it passed.
         "chatgpt_ads": {**chatgpt_ads, "has_campaigns": "CHATGPT" in active_platforms},
         # Key presence only; a present key is not verified until a request succeeds.
         "ai_provider": _ai_provider_integration(ai_service.ai_status()),
         "whatsapp_ads": {
-            "status": _status("WHATSAPP", meta_ads_configured),
-            "detail": "Click-to-WhatsApp via Meta" if meta_ads_configured else "Requires Meta Ads connection",
+            # Click-to-WhatsApp ads run through the clinic's Meta Ads account.
+            "status": (
+                "connected" if ads_state["META"]["status"] in ("connected", "empty")
+                else "disabled" if ads_state["META"]["status"] == "disabled"
+                else "not_connected"
+            ),
+            "detail": (
+                "Click-to-WhatsApp via your Meta Ads account"
+                if ads_state["META"]["status"] in ("connected", "empty")
+                else "Requires a working Meta Ads connection"
+            ),
             "has_campaigns": "WHATSAPP" in active_platforms,
         },
         "twilio_calls": {

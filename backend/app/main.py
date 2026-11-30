@@ -122,32 +122,14 @@ async def lifespan(app: FastAPI):
         # Campaign data sync — pulls latest from Google Ads / Meta every 4 hours
         async def _run_campaign_sync():
             try:
-                from sqlalchemy import select as sa_sel
                 from app.db.session import async_session_factory
-                from app.models.campaign import Campaign, CampaignStatus
+                from app.services.ad_sync import sync_all_connected
 
+                # Each clinic is synced with its OWN credentials; failures are
+                # recorded per clinic+platform, never written as zero metrics.
                 async with async_session_factory() as db:
-                    result = await db.execute(
-                        sa_sel(Campaign).where(Campaign.status == CampaignStatus.ACTIVE)
-                    )
-                    campaigns = result.scalars().all()
-                    synced = 0
-                    for campaign in campaigns:
-                        try:
-                            if campaign.platform.value == "GOOGLE":
-                                from app.services.google_ads_engine import GoogleAdsEngine
-                                engine = GoogleAdsEngine(db)
-                                await engine.sync_performance(campaign)
-                                synced += 1
-                            elif campaign.platform.value == "META":
-                                from app.services.meta_ads_engine import MetaAdsEngine
-                                engine = MetaAdsEngine(db)
-                                await engine.sync_performance(campaign)
-                                synced += 1
-                        except Exception as exc:
-                            logger.error("Campaign sync failed for %s: %s", campaign.name, exc)
-                    await db.commit()
-                    logger.info("Auto-sync complete: %d/%d campaigns synced", synced, len(campaigns))
+                    summary = await sync_all_connected(db)
+                logger.info("Ad auto-sync complete: %s", {k: v for k, v in summary.items() if k != "errors"})
             except Exception as exc:
                 logger.error("Campaign sync job failed: %s", exc)
 
@@ -559,41 +541,12 @@ async def trigger_campaign_sync(request: Request):
     and updates the campaigns table so the dashboard shows fresh data automatically.
     """
     _verify_cron_secret(request)
-    from sqlalchemy import select as sa_select
     from app.db.session import async_session_factory
-    from app.models.campaign import Campaign, CampaignStatus
+    from app.services.ad_sync import sync_all_connected
 
-    synced = 0
-    errors = []
     async with async_session_factory() as db:
-        result = await db.execute(
-            sa_select(Campaign).where(Campaign.status == CampaignStatus.ACTIVE)
-        )
-        campaigns = result.scalars().all()
-
-        for campaign in campaigns:
-            try:
-                if campaign.platform.value == "GOOGLE":
-                    from app.services.google_ads_engine import GoogleAdsEngine
-                    engine = GoogleAdsEngine(db)
-                    await engine.sync_performance(campaign)
-                    synced += 1
-                elif campaign.platform.value == "META":
-                    from app.services.meta_ads_engine import MetaAdsEngine
-                    engine = MetaAdsEngine(db)
-                    await engine.sync_performance(campaign)
-                    synced += 1
-            except Exception as exc:
-                errors.append({"campaign": campaign.name, "error": str(exc)[:100]})
-
-        await db.commit()
-
-    return {
-        "synced": synced,
-        "total_campaigns": len(campaigns),
-        "errors": errors,
-        "next_sync": "auto — runs every 4 hours",
-    }
+        summary = await sync_all_connected(db)
+    return {**summary, "next_sync": "auto — runs every 4 hours"}
 
 
 @app.post("/api/v1/cron/lead-sync", tags=["cron"])

@@ -9,15 +9,85 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
+from app.core.config import settings
 from app.db.session import get_db
 from app.models.campaign import AdPlatform, Campaign, CampaignStatus
 from app.models.doctor import Doctor
-from app.services.google_ads_engine import GoogleAdsEngine
+from app.services import ad_sync
+from app.services.google_ads_engine import GoogleAdsEngine, is_provider_backed
 from app.services.meta_ads_engine import MetaAdsEngine
 from app.services.chatgpt_ads_engine import ChatGPTAdsEngine
 from app.services.whatsapp_ads_engine import WhatsAppAdsEngine
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
+
+
+def require_ads_enabled():
+    """Gate ad publishing, budget writes and provider syncs behind ADS_ENABLED.
+
+    Campaign LISTING and reads are always available to authenticated clinics;
+    only mutating / provider operations require ads to be enabled.
+    """
+    if not settings.ADS_ENABLED:
+        raise HTTPException(
+            status_code=403,
+            detail="Ad publishing is disabled on this server (ADS_ENABLED=false)",
+        )
+
+
+ADS_WRITE = [Depends(require_ads_enabled)]
+
+
+def _meta_token(doctor: Doctor) -> str | None:
+    """The clinic's own Meta token (never a server-wide token)."""
+    from app.core.encryption import decrypt_value
+
+    return decrypt_value(doctor.meta_ads_access_token) if doctor.meta_ads_access_token else None
+
+
+async def _sync_status(db: AsyncSession, doctor: Doctor) -> dict:
+    """Per-platform sync health (status, last success, last error category)."""
+    out = {}
+    for p in ad_sync.PLATFORMS:
+        state = await ad_sync.get_sync_state(db, doctor.id, p)
+        out[p] = ad_sync.describe_state(doctor, p, state)
+    return out
+
+
+def _overview_sync_fields(campaigns, sync_status: dict) -> dict:
+    """Truthful time scope for the aggregated campaign counters.
+
+    Counters on provider-synced campaigns are the provider's last-30-day
+    window as of each platform's last successful sync (not lifetime totals);
+    local drafts that were never published carry zeros.
+    """
+    synced = [c.last_synced_at for c in campaigns if c.last_synced_at]
+    return {
+        # Kept as "lifetime" for the analytics page contract; see metrics_windows
+        # for the provider window the synced counters actually cover.
+        "scope": "lifetime",
+        "last_synced_at": max(synced).isoformat() if synced else None,
+        "metrics_windows": {
+            p: {"since": st.get("metrics_since"), "until": st.get("metrics_until"), "timezone": st.get("timezone")}
+            for p, st in sync_status.items() if st.get("metrics_since")
+        },
+        "sync_status": {
+            p: {k: st.get(k) for k in ("status", "last_successful_sync", "last_error_category", "needs_reconnect")}
+            for p, st in sync_status.items()
+        },
+    }
+
+
+def _sync_failed(result: dict) -> HTTPException:
+    status_code = {
+        ad_sync.NOT_CONFIGURED: 503,
+        ad_sync.RATE_LIMITED: 503,
+        ad_sync.UPSTREAM: 502,
+    }.get(result.get("category"), 409)
+    message = result.get("message") or result.get("detail") or "Ad platform sync failed"
+    if result.get("action"):
+        message = f"{message}. {result['action']}"
+    return HTTPException(status_code=status_code, detail=message)
 
 
 class LaunchRequest(BaseModel):
@@ -50,7 +120,7 @@ class CampaignStatusRequest(BaseModel):
     status: str  # "ENABLED" or "PAUSED"
 
 
-@router.post("/launch")
+@router.post("/launch", dependencies=ADS_WRITE)
 async def launch_campaigns(
     body: LaunchRequest,
     doctor: Doctor = Depends(get_current_doctor),
@@ -86,12 +156,12 @@ async def launch_campaigns(
         "GOOGLE": {
             "create": lambda: GoogleAdsEngine(db).create_campaign_from_onboarding(doctor),
             "optimize": lambda c: GoogleAdsEngine(db).optimize_campaign(c),
-            "sync": lambda c: GoogleAdsEngine(db).sync_performance(c),
+            "sync": lambda c: ad_sync.sync_campaigns(db, doctor, "GOOGLE"),
         },
         "META": {
-            "create": lambda: MetaAdsEngine(db).create_campaign_from_onboarding(doctor),
+            "create": lambda: MetaAdsEngine(db, _meta_token(doctor)).create_campaign_from_onboarding(doctor),
             "optimize": None,
-            "sync": lambda c: MetaAdsEngine(db).sync_performance(c),
+            "sync": lambda c: ad_sync.sync_campaigns(db, doctor, "META"),
         },
         "CHATGPT": {
             "create": lambda: ChatGPTAdsEngine(db).create_campaign(doctor),
@@ -101,7 +171,7 @@ async def launch_campaigns(
         "WHATSAPP": {
             "create": lambda: WhatsAppAdsEngine(db).create_campaign(doctor),
             "optimize": None,
-            "sync": lambda c: WhatsAppAdsEngine(db).sync_performance(c),
+            "sync": None,  # CTWA metrics sync is not implemented
         },
     }
 
@@ -205,9 +275,15 @@ async def list_campaigns(
     result = await db.execute(query)
     campaigns = result.scalars().all()
 
+    # Per-platform sync health so the UI can tell empty / stale / failed /
+    # expired / disabled apart instead of showing zeros.
+    sync_status = await _sync_status(db, doctor)
+
     return {
-        "campaigns": [_serialize_campaign(c) for c in campaigns],
+        "campaigns": [_serialize_campaign(c, sync_status=sync_status) for c in campaigns],
         "count": len(campaigns),
+        "ads_enabled": settings.ADS_ENABLED,
+        "sync_status": sync_status,
     }
 
 
@@ -219,10 +295,10 @@ async def get_campaign(
 ):
     """Get detailed campaign info including ad copy and performance metrics."""
     campaign = await _get_campaign(campaign_id, doctor.id, db)
-    return _serialize_campaign(campaign, detailed=True)
+    return _serialize_campaign(campaign, detailed=True, sync_status=await _sync_status(db, doctor))
 
 
-@router.put("/{campaign_id}/pause")
+@router.put("/{campaign_id}/pause", dependencies=ADS_WRITE)
 async def pause_campaign(
     campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
@@ -233,11 +309,11 @@ async def pause_campaign(
     if campaign.status != CampaignStatus.ACTIVE:
         raise HTTPException(status_code=400, detail="Campaign is not active")
 
-    result = await _platform_status_update(campaign, "PAUSED", db)
+    result = await _platform_status_update(campaign, "PAUSED", db, doctor)
     return {"message": "Campaign paused", "campaign_id": str(campaign_id), **result}
 
 
-@router.put("/{campaign_id}/resume")
+@router.put("/{campaign_id}/resume", dependencies=ADS_WRITE)
 async def resume_campaign(
     campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
@@ -248,11 +324,11 @@ async def resume_campaign(
     if campaign.status != CampaignStatus.PAUSED:
         raise HTTPException(status_code=400, detail="Campaign is not paused")
 
-    result = await _platform_status_update(campaign, "ACTIVE", db)
+    result = await _platform_status_update(campaign, "ACTIVE", db, doctor)
     return {"message": "Campaign resumed", "campaign_id": str(campaign_id), **result}
 
 
-@router.put("/{campaign_id}/budget")
+@router.put("/{campaign_id}/budget", dependencies=ADS_WRITE)
 async def update_budget(
     campaign_id: UUID,
     body: BudgetUpdate,
@@ -262,32 +338,43 @@ async def update_budget(
     """Update a campaign's daily budget — works for ALL platforms with write API."""
     campaign = await _get_campaign(campaign_id, doctor.id, db)
 
-    result = await _platform_budget_update(campaign, body.daily_budget, db)
+    result = await _platform_budget_update(campaign, body.daily_budget, db, doctor)
     return {"message": "Budget updated", "daily_budget": body.daily_budget, **result}
 
 
-@router.post("/{campaign_id}/sync")
+@router.post("/{campaign_id}/sync", dependencies=ADS_WRITE)
 async def sync_performance(
     campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Sync latest performance metrics from the ad platform."""
+    """Sync latest metrics from the ad platform.
+
+    Google/Meta: re-syncs the clinic's whole account (idempotent upsert on the
+    provider campaign id). A failed sync is an HTTP error, never zero metrics.
+    """
     campaign = await _get_campaign(campaign_id, doctor.id, db)
 
-    if campaign.platform == AdPlatform.GOOGLE:
-        engine = GoogleAdsEngine(db)
-        metrics = await engine.sync_performance(campaign)
-    elif campaign.platform == AdPlatform.META:
-        engine = MetaAdsEngine(db)
-        metrics = await engine.sync_performance(campaign)
-    elif campaign.platform == AdPlatform.WHATSAPP:
-        engine = WhatsAppAdsEngine(db)
-        metrics = await engine.sync_performance(campaign)
-    else:
-        metrics = {}
+    if campaign.platform not in (AdPlatform.GOOGLE, AdPlatform.META):
+        raise HTTPException(status_code=501, detail=f"Metrics sync is not available for {campaign.platform.value} campaigns")
 
-    return {"campaign_id": str(campaign_id), "metrics": metrics}
+    result = await ad_sync.sync_campaigns(db, doctor, campaign.platform.value)
+    if not result.get("ok"):
+        raise _sync_failed(result)
+    await db.refresh(campaign)
+    return {
+        "campaign_id": str(campaign_id),
+        "sync": result,
+        "metrics": {
+            "impressions": campaign.impressions,
+            "clicks": campaign.clicks,
+            "conversions": campaign.conversions,
+            "spend": campaign.spend,
+            "cpc": campaign.cpc,
+            "ctr": campaign.ctr,
+        },
+        "last_synced_at": campaign.last_synced_at.isoformat() if campaign.last_synced_at else None,
+    }
 
 
 # ------------------------------------------------------------------
@@ -296,7 +383,7 @@ async def sync_performance(
 # ------------------------------------------------------------------
 
 
-@router.put("/{campaign_id}/status")
+@router.put("/{campaign_id}/status", dependencies=ADS_WRITE)
 async def update_campaign_status(
     campaign_id: UUID,
     body: CampaignStatusRequest,
@@ -329,13 +416,21 @@ async def update_campaign_status(
             await db.commit()
             return {"message": f"Campaign {body.status.lower()}", "campaign_id": str(campaign_id), "api": "rest"}
 
-    # Fallback to local DB update
+        # A live provider campaign must not be shown as paused/enabled when
+        # Google Ads did not accept the change.
+        if is_provider_backed(campaign):
+            raise HTTPException(
+                status_code=502,
+                detail="Google Ads did not accept the status change; reconnect Google Ads and try again",
+            )
+
+    # Local draft (not published to Google Ads)
     campaign.status = CampaignStatus.ACTIVE if body.status == "ENABLED" else CampaignStatus.PAUSED
     await db.commit()
     return {"message": f"Campaign {body.status.lower()} (local)", "campaign_id": str(campaign_id), "api": "local"}
 
 
-@router.put("/{campaign_id}/keywords")
+@router.put("/{campaign_id}/keywords", dependencies=ADS_WRITE)
 async def update_keywords(
     campaign_id: UUID,
     body: KeywordUpdateRequest,
@@ -377,7 +472,7 @@ async def update_keywords(
     }
 
 
-@router.put("/{campaign_id}/negative-keywords")
+@router.put("/{campaign_id}/negative-keywords", dependencies=ADS_WRITE)
 async def add_negative_keywords(
     campaign_id: UUID,
     body: NegativeKeywordRequest,
@@ -416,7 +511,7 @@ async def add_negative_keywords(
     }
 
 
-@router.put("/{campaign_id}/ad-copy")
+@router.put("/{campaign_id}/ad-copy", dependencies=ADS_WRITE)
 async def update_ad_copy(
     campaign_id: UUID,
     body: AdCopyUpdateRequest,
@@ -447,7 +542,7 @@ async def update_ad_copy(
         campaign.descriptions = body.descriptions[:4]
 
     elif campaign.platform == AdPlatform.META:
-        engine = MetaAdsEngine(db)
+        engine = MetaAdsEngine(db, _meta_token(doctor))
         await engine.update_ad_creative(
             campaign,
             primary_text=body.descriptions[0] if body.descriptions else "",
@@ -560,18 +655,14 @@ async def campaign_overview(
     total_conversions = sum(c.conversions for c in campaigns)
     active_count = sum(1 for c in campaigns if c.status == CampaignStatus.ACTIVE)
 
-    # Doctor-friendly metrics
-    avg_treatment_value = 5000  # ₹5,000 average treatment value (configurable later)
+    # Doctor-friendly metrics. Revenue/ROI are not reported: there is no
+    # measured revenue per ad conversion (a fixed ₹5,000 guess was used before).
     cost_per_patient = round(total_spend / total_conversions, 2) if total_conversions else None
-    estimated_revenue = total_conversions * avg_treatment_value if total_conversions else 0
-    roi_percent = round(
-        ((estimated_revenue - total_spend) / total_spend) * 100, 1
-    ) if total_spend > 0 and estimated_revenue > 0 else None
 
     return {
-        # Campaign counters are cumulative per campaign (no per-day rows), so
-        # these totals are all-time and cannot be filtered by a date range.
-        "scope": "lifetime",
+        # Counters are stored per campaign without per-day rows, so they
+        # cannot be filtered by a date range; see _overview_sync_fields.
+        **_overview_sync_fields(campaigns, await _sync_status(db, doctor)),
         "total_campaigns": len(campaigns),
         "active_campaigns": active_count,
         "total_spend": total_spend,
@@ -583,8 +674,6 @@ async def campaign_overview(
         "cost_per_conversion": round(total_spend / total_conversions, 2) if total_conversions else 0,
         # Doctor-friendly metrics
         "cost_per_patient": cost_per_patient,
-        "estimated_revenue": estimated_revenue,
-        "roi_percent": roi_percent,
     }
 
 
@@ -605,12 +694,7 @@ async def campaign_overview_live(
     total_conversions = sum(c.conversions for c in campaigns)
     active_count = sum(1 for c in campaigns if c.status == CampaignStatus.ACTIVE)
 
-    avg_treatment_value = 5000
     cost_per_patient = round(total_spend / total_conversions, 2) if total_conversions else None
-    estimated_revenue = total_conversions * avg_treatment_value if total_conversions else 0
-    roi_percent = round(
-        ((estimated_revenue - total_spend) / total_spend) * 100, 1
-    ) if total_spend > 0 and estimated_revenue > 0 else None
 
     return {
         "total_campaigns": len(campaigns),
@@ -623,8 +707,7 @@ async def campaign_overview_live(
         "avg_ctr": round(total_clicks / total_impressions * 100, 2) if total_impressions else 0,
         "cost_per_conversion": round(total_spend / total_conversions, 2) if total_conversions else 0,
         "cost_per_patient": cost_per_patient,
-        "estimated_revenue": estimated_revenue,
-        "roi_percent": roi_percent,
+        **_overview_sync_fields(campaigns, await _sync_status(db, doctor)),
         "refreshed_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -641,21 +724,25 @@ async def _get_campaign(campaign_id: UUID, doctor_id, db: AsyncSession) -> Campa
     return campaign
 
 
-async def _platform_status_update(campaign: Campaign, new_status: str, db: AsyncSession) -> dict:
-    """Route status update to the correct platform engine with write API."""
-    api_status = "ENABLED" if new_status == "ACTIVE" and campaign.platform == AdPlatform.GOOGLE else new_status
+async def _platform_status_update(campaign: Campaign, new_status: str, db: AsyncSession,
+                                  doctor: Doctor | None = None) -> dict:
+    """Route status update to the correct platform engine with write API.
 
+    Provider failures raise 502 so a live campaign is never reported as
+    paused/resumed when the ad platform did not change it.
+    """
     if campaign.platform == AdPlatform.GOOGLE:
         engine = GoogleAdsEngine(db)
-        if new_status == "PAUSED":
-            await engine.pause_campaign(campaign)
-        else:
-            await engine.resume_campaign(campaign)
-        return {"platform": "google", "api": "write"}
+        ok = await (engine.pause_campaign(campaign) if new_status == "PAUSED" else engine.resume_campaign(campaign))
+        if not ok:
+            raise HTTPException(status_code=502, detail="Google Ads did not accept the change; reconnect Google Ads and try again")
+        return {"platform": "google", "api": "write" if is_provider_backed(campaign) else "local"}
 
     elif campaign.platform == AdPlatform.META:
-        engine = MetaAdsEngine(db)
+        engine = MetaAdsEngine(db, _meta_token(doctor) if doctor else None)
         result = await engine.update_campaign_status(campaign, new_status)
+        if result.get("status") == "error":
+            raise HTTPException(status_code=502, detail=f"Meta Ads did not accept the change: {result.get('message', '')[:200]}")
         return {"platform": "meta", **result}
 
     elif campaign.platform == AdPlatform.WHATSAPP:
@@ -676,16 +763,20 @@ async def _platform_status_update(campaign: Campaign, new_status: str, db: Async
         return {"platform": "unknown", "api": "local"}
 
 
-async def _platform_budget_update(campaign: Campaign, new_daily_inr: float, db: AsyncSession) -> dict:
+async def _platform_budget_update(campaign: Campaign, new_daily_inr: float, db: AsyncSession,
+                                  doctor: Doctor | None = None) -> dict:
     """Route budget update to the correct platform engine with write API."""
     if campaign.platform == AdPlatform.GOOGLE:
         engine = GoogleAdsEngine(db)
-        await engine.update_budget(campaign, new_daily_inr)
-        return {"platform": "google", "api": "write"}
+        if not await engine.update_budget(campaign, new_daily_inr):
+            raise HTTPException(status_code=502, detail="Google Ads did not accept the budget change")
+        return {"platform": "google", "api": "write" if is_provider_backed(campaign) else "local"}
 
     elif campaign.platform == AdPlatform.META:
-        engine = MetaAdsEngine(db)
+        engine = MetaAdsEngine(db, _meta_token(doctor) if doctor else None)
         result = await engine.update_budget(campaign, new_daily_inr)
+        if result.get("status") == "error":
+            raise HTTPException(status_code=502, detail=f"Meta Ads did not accept the budget change: {result.get('message', '')[:200]}")
         return {"platform": "meta", **result}
 
     elif campaign.platform == AdPlatform.WHATSAPP:
@@ -829,7 +920,7 @@ def _ai_campaign_decision(
         }
 
 
-def _serialize_campaign(c: Campaign, detailed: bool = False) -> dict:
+def _serialize_campaign(c: Campaign, detailed: bool = False, sync_status: dict | None = None) -> dict:
     data = {
         "id": str(c.id),
         "platform": c.platform.value,
@@ -846,10 +937,14 @@ def _serialize_campaign(c: Campaign, detailed: bool = False) -> dict:
         "cpc": c.cpc,
         "ctr": c.ctr,
         "created_at": c.created_at.isoformat(),
+        "last_synced_at": c.last_synced_at.isoformat() if c.last_synced_at else None,
+        # Category of the platform's most recent failed sync/check (None if the
+        # last attempt succeeded or the platform is not synced).
+        "last_sync_error_category": ((sync_status or {}).get(c.platform.value) or {}).get("last_error_category"),
+        "platform_campaign_id": c.platform_campaign_id,
     }
     if detailed:
         data.update({
-            "platform_campaign_id": c.platform_campaign_id,
             "target_location": c.target_location,
             "target_radius_km": c.target_radius_km,
             "keywords": c.keywords,
@@ -858,7 +953,6 @@ def _serialize_campaign(c: Campaign, detailed: bool = False) -> dict:
             "descriptions": c.descriptions,
             "ad_copy": c.ad_copy,
             "landing_page_url": c.landing_page_url,
-            "last_synced_at": c.last_synced_at.isoformat() if c.last_synced_at else None,
             "error_message": c.error_message,
         })
     return data

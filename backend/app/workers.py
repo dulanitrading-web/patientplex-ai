@@ -42,31 +42,11 @@ async def run_no_show_check():
 async def run_campaign_sync():
     """Sync campaign performance metrics from ad platforms."""
     logger.info("Running campaign performance sync...")
-    from sqlalchemy import select
-    from app.models.campaign import Campaign, CampaignStatus
-    from app.services.google_ads_engine import GoogleAdsEngine
-    from app.services.meta_ads_engine import MetaAdsEngine
+    from app.services.ad_sync import sync_all_connected
 
     async with async_session_factory() as db:
-        result = await db.execute(
-            select(Campaign).where(Campaign.status == CampaignStatus.ACTIVE)
-        )
-        campaigns = result.scalars().all()
-
-        for campaign in campaigns:
-            try:
-                if campaign.platform.value == "GOOGLE":
-                    engine = GoogleAdsEngine(db)
-                    await engine.sync_performance(campaign)
-                elif campaign.platform.value == "META":
-                    engine = MetaAdsEngine(db)
-                    await engine.sync_performance(campaign)
-                logger.info("Synced campaign %s", campaign.name)
-            except Exception as exc:
-                logger.error("Failed to sync campaign %s: %s", campaign.name, exc)
-
-        await db.commit()
-    logger.info("Campaign sync complete — %d campaigns", len(campaigns))
+        summary = await sync_all_connected(db)
+    logger.info("Campaign sync complete — %s", {k: v for k, v in summary.items() if k != "errors"})
 
 
 async def run_optimization():

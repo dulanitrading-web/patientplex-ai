@@ -5,15 +5,14 @@ using the Meta Marketing API.
 """
 
 import logging
-import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.models.campaign import AdPlatform, Campaign, CampaignStatus
 from app.models.doctor import Doctor
 from app.services.ad_copy_generator import generate_meta_ad_copy
+from app.services.google_ads_engine import is_provider_backed
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +29,10 @@ class MetaAdsEngine:
         self.db = db
         self.api_version = "v21.0"
         self.base_url = f"https://graph.facebook.com/{self.api_version}"
-        # Use per-doctor OAuth access token if available, otherwise fall back to app-level token
-        self.access_token = doctor_access_token or getattr(settings, "META_ACCESS_TOKEN", None)
+        # Only the clinic's own OAuth token is used. There is deliberately no
+        # fallback to a server-wide META_ACCESS_TOKEN: that would read or change
+        # another business's ad account on this clinic's behalf.
+        self.access_token = doctor_access_token
 
     async def create_campaign_from_onboarding(
         self, doctor: Doctor, campaign_type: str = "LEAD_GEN"
@@ -165,8 +166,9 @@ class MetaAdsEngine:
     ) -> dict:
         """Create campaign, ad set, and ads on Meta Marketing API.
 
-        NOTE: Structured placeholder — replace with actual API calls
-        when Meta app review is approved for ads_management permission.
+        Not implemented yet (needs Meta app review for ads_management).
+        Raises so the campaign stays a local DRAFT; provider ids are never
+        invented.
 
         Meta API flow:
         1. POST /{ad_account_id}/campaigns — Create Campaign
@@ -226,42 +228,50 @@ class MetaAdsEngine:
         #     "status": "PAUSED",
         # }
 
-        return {
-            "campaign_id": f"meta_draft_{uuid.uuid4().hex[:12]}",
-            "ad_set_id": f"meta_draft_{uuid.uuid4().hex[:12]}",
-        }
+        raise NotImplementedError(
+            "Publishing to Meta Ads is not available yet; campaign saved as a local draft"
+        )
 
     async def sync_performance(self, campaign: Campaign) -> dict:
-        """Sync performance metrics from Meta Insights API."""
-        if self.access_token and campaign.platform_campaign_id:
-            try:
-                import httpx
-                url = f"{self.base_url}/{campaign.platform_campaign_id}/insights"
-                params = {
-                    "access_token": self.access_token,
-                    "fields": "impressions,clicks,spend,actions,cpc,ctr,cpp",
-                    "date_preset": "last_30d",
-                }
-                async with httpx.AsyncClient() as client:
-                    resp = await client.get(url, params=params, timeout=15)
-                    if resp.status_code == 200:
-                        data = resp.json().get("data", [{}])[0]
-                        campaign.impressions = int(data.get("impressions", 0))
-                        campaign.clicks = int(data.get("clicks", 0))
-                        campaign.spend = float(data.get("spend", 0))
-                        campaign.ctr = float(data.get("ctr", 0))
-                        campaign.cpc = float(data.get("cpc", 0))
-                        actions = data.get("actions", [])
-                        for a in actions:
-                            if a.get("action_type") in ("lead", "onsite_conversion.messaging_conversation_started_7d"):
-                                campaign.conversions += int(a.get("value", 0))
-            except Exception as exc:
-                logger.error("Meta sync failed: %s", exc)
+        """Sync one campaign's last-30-day metrics from the Meta Insights API.
 
+        Only a successful read updates metrics and last_synced_at; failures
+        leave stored values untouched. Conversions are replaced, not added
+        to, so repeated syncs are idempotent. Prefer ad_sync.sync_campaigns.
+        """
+        if not (self.access_token and is_provider_backed(campaign)):
+            return {"status": "not_connected"}
+        try:
+            import httpx
+            url = f"{self.base_url}/{campaign.platform_campaign_id}/insights"
+            params = {
+                "access_token": self.access_token,
+                "fields": "impressions,clicks,spend,actions,cpc,ctr",
+                "date_preset": "last_30d",  # evaluated in the ad account timezone
+            }
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(url, params=params, timeout=15)
+        except Exception as exc:
+            logger.error("Meta sync failed: %s", type(exc).__name__)
+            return {"status": "error", "message": "Could not reach Meta"}
+        if resp.status_code != 200:
+            return {"status": "error", "message": f"Meta Insights HTTP {resp.status_code}"}
+        rows = resp.json().get("data") or []
+        data = rows[0] if rows else {}  # no row == no delivery in the window
+        campaign.impressions = int(data.get("impressions", 0) or 0)
+        campaign.clicks = int(data.get("clicks", 0) or 0)
+        campaign.spend = round(float(data.get("spend", 0) or 0))
+        campaign.ctr = float(data.get("ctr", 0) or 0)
+        campaign.cpc = float(data.get("cpc", 0) or 0)
+        campaign.conversions = int(sum(
+            float(a.get("value", 0) or 0) for a in data.get("actions", []) or []
+            if a.get("action_type") in ("lead", "onsite_conversion.messaging_conversation_started_7d")
+        ))
         campaign.last_synced_at = datetime.now(timezone.utc)
         await self.db.commit()
 
         return {
+            "status": "success",
             "impressions": campaign.impressions,
             "clicks": campaign.clicks,
             "conversions": campaign.conversions,
@@ -278,10 +288,12 @@ class MetaAdsEngine:
         new_status: "ACTIVE" or "PAUSED"
         Uses Meta Marketing API POST /{campaign_id} with status field.
         """
-        if not self.access_token or not campaign.platform_campaign_id:
+        if not is_provider_backed(campaign):
             campaign.status = CampaignStatus.ACTIVE if new_status == "ACTIVE" else CampaignStatus.PAUSED
             await self.db.commit()
             return {"status": "updated_local", "new_status": new_status}
+        if not self.access_token:
+            return {"status": "error", "message": "Meta Ads is not connected; reconnect to change this campaign"}
 
         try:
             import httpx
@@ -311,11 +323,13 @@ class MetaAdsEngine:
         Budget lives on the ad_set, not the campaign.
         """
         ad_set_id = campaign.platform_ad_group_id
-        if not self.access_token or not ad_set_id:
+        if not is_provider_backed(campaign):
             campaign.daily_budget = round(new_daily_inr)
             campaign.total_budget = round(new_daily_inr * 30.4)
             await self.db.commit()
             return {"status": "updated_local", "new_daily_budget_inr": new_daily_inr}
+        if not self.access_token or not ad_set_id:
+            return {"status": "error", "message": "Budget for this Meta campaign must be changed in Meta Ads Manager (no ad set linked or not connected)"}
 
         try:
             import httpx
