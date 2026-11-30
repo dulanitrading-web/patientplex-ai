@@ -396,27 +396,6 @@ export async function getExotelStatus() {
   return res.json();
 }
 
-// Razorpay Payments
-export async function createRazorpayOrder(plan: string) {
-  const res = await fetchWithAuth("/integrations/razorpay/create-order", {
-    method: "POST",
-    body: JSON.stringify({ plan }),
-  });
-  return res.json();
-}
-
-export async function verifyRazorpayPayment(data: {
-  razorpay_payment_id: string;
-  razorpay_order_id: string;
-  razorpay_signature: string;
-}) {
-  const res = await fetchWithAuth("/integrations/razorpay/verify", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-  return res.json();
-}
-
 // Profile update
 export async function updateProfile(data: {
   full_name?: string;
