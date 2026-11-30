@@ -23,7 +23,7 @@ limiter = Limiter(key_func=get_remote_address, enabled=os.environ.get("TESTING",
 from app.db.session import get_db, async_session_factory
 from app.models.conversation import Appointment, Conversation, ConversationStatus
 from app.models.doctor import Doctor
-from app.services.ai_receptionist import AIReceptionist
+from app.services.ai_receptionist import AIReceptionist, HumanHandoffActive
 from app.services.whatsapp import DeliveryContext, numbers_match, whatsapp_service
 from app.services.whatsapp_delivery import apply_statuses, extract_statuses
 from app.models.message_delivery import MessageDelivery
@@ -226,6 +226,10 @@ async def _process_whatsapp_message(
                 delivery=DeliveryContext(db=db, doctor_id=doctor.id, purpose="ai_reply"),
             )
             await db.commit()
+    except HumanHandoffActive:
+        # Staff own this conversation; the message is saved for them and the
+        # AI deliberately does not reply.
+        return
     except Exception as exc:
         logger.error("WhatsApp processing failed: %s", type(exc).__name__)
 
