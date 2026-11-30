@@ -663,6 +663,8 @@ async def _platform_status_update(campaign: Campaign, new_status: str, db: Async
     elif campaign.platform == AdPlatform.CHATGPT:
         engine = ChatGPTAdsEngine(db)
         result = await engine.update_campaign_status(campaign.id, new_status)
+        if result.get("status") == "error":
+            raise HTTPException(status_code=409, detail=result.get("message", "Not supported"))
         return {"platform": "chatgpt", **result}
 
     else:

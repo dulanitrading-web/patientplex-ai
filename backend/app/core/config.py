@@ -121,8 +121,11 @@ class Settings(BaseSettings):
     # Google My Business API
     GOOGLE_GMB_API_KEY: str = ""
 
-    # ChatGPT Ads (OpenAI Sponsored Answers)
+    # ChatGPT Ads — OpenAI Ads API key (scoped to one ad account, created in
+    # OpenAI Ads Manager). Separate credential from OPENAI_API_KEY. Used only
+    # for a read-only GET /ad_account status check.
     CHATGPT_ADS_API_KEY: str = ""
+    CHATGPT_ADS_API_BASE: str = "https://api.ads.openai.com/v1"
 
     # Google Analytics 4
     GA4_MEASUREMENT_ID: str = ""      # G-XXXXXXXXXX

@@ -250,6 +250,26 @@ async def reset_password(
     return {"message": "Password has been reset successfully. You can now log in."}
 
 
+def _ai_provider_integration(status: dict) -> dict:
+    """Settings-row view of the AI provider config (presence only, never key values)."""
+    text = status["text_generation"]
+    provider_name = {"anthropic": "Anthropic", "openai": "OpenAI"}.get(text["provider"], text["provider"] or "none")
+    if not text["provider_supported"]:
+        state, detail = "not_connected", f"AI_PROVIDER '{text['provider'] or ''}' is not supported (use anthropic or openai)"
+    elif text["configured"]:
+        state, detail = "ready", f"{provider_name} · {text['model']} · key present (verified on first request)"
+    else:
+        state, detail = "not_connected", f"{provider_name} selected but {' / '.join(text['key_env_vars'])} is not set — AI answers fall back to labelled templates"
+    return {
+        "status": state,
+        "detail": detail,
+        "provider": text["provider"],
+        "model": text["model"],
+        "key_present": text["key_present"],
+        "receptionist_chain": status["receptionist"]["chain"],
+    }
+
+
 @router.get("/integrations")
 async def get_integration_status(
     doctor: Doctor = Depends(get_current_doctor),
@@ -261,6 +281,8 @@ async def get_integration_status(
     and whether campaigns exist for each platform.
     """
     from app.models.campaign import Campaign, AdPlatform
+    from app.services import ai as ai_service
+    from app.services.chatgpt_ads_engine import check_chatgpt_ads_status
 
     # Check which platforms have campaigns
     result = await db.execute(
@@ -272,7 +294,7 @@ async def get_integration_status(
     # Use getattr with defaults in case columns don't exist yet in DB
     google_ads_configured = bool(getattr(doctor, 'google_ads_connected', False)) or bool(settings.GOOGLE_ADS_DEVELOPER_TOKEN)
     meta_ads_configured = bool(getattr(doctor, 'meta_ads_connected', False)) or bool(settings.META_APP_ID and settings.META_APP_SECRET)
-    chatgpt_ads_configured = bool(settings.CHATGPT_ADS_API_KEY)
+    chatgpt_ads = await check_chatgpt_ads_status()
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
     whatsapp_api_configured = bool(settings.WHATSAPP_API_TOKEN)
 
@@ -323,12 +345,10 @@ async def get_integration_status(
             "credentials_configured": meta_ads_configured,
             "doctor_connected": getattr(doctor, 'meta_ads_connected', False),
         },
-        "chatgpt_ads": {
-            "status": _status("CHATGPT", chatgpt_ads_configured),
-            "detail": "Connected" if chatgpt_ads_configured else "Add ChatGPT Ads API key to connect",
-            "has_campaigns": "CHATGPT" in active_platforms,
-            "credentials_configured": chatgpt_ads_configured,
-        },
+        # Truthful status from a read-only GET /ad_account; "connected" only if it passed.
+        "chatgpt_ads": {**chatgpt_ads, "has_campaigns": "CHATGPT" in active_platforms},
+        # Key presence only; a present key is not verified until a request succeeds.
+        "ai_provider": _ai_provider_integration(ai_service.ai_status()),
         "whatsapp_ads": {
             "status": _status("WHATSAPP", meta_ads_configured),
             "detail": "Click-to-WhatsApp via Meta" if meta_ads_configured else "Requires Meta Ads connection",

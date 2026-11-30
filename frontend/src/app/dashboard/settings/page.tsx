@@ -77,6 +77,10 @@ interface IntegrationInfo {
   credentials_configured?: boolean;
   number?: string;
   verified?: boolean;
+  credential_env_var?: string;
+  credential_kind?: string;
+  eligibility_note?: string;
+  docs_url?: string;
 }
 
 export default function SettingsPage() {
@@ -487,11 +491,26 @@ export default function SettingsPage() {
             icon={<BarChart3 className="w-4 h-4" />}
             name="ChatGPT Ads"
             status={mapIntegrationStatus(integrations?.chatgpt_ads?.status)}
-            detail={integrations?.chatgpt_ads?.detail || "Sponsor your clinic in ChatGPT search results"}
+            detail={integrations?.chatgpt_ads?.detail || "Status unavailable"}
             connectLabel="Setup instructions"
             onConnect={() => {
-              setStatusMessage({ text: "ChatGPT Ads integration requires an OpenAI Ads API key. Contact support@patientplex.ai for early access.", type: "info" });
+              const info = integrations?.chatgpt_ads;
+              setStatusMessage({
+                text:
+                  `ChatGPT Ads needs ${info?.credential_env_var || "CHATGPT_ADS_API_KEY"} on the server: ` +
+                  `${info?.credential_kind || "an OpenAI Ads API key from OpenAI Ads Manager (not OPENAI_API_KEY)"}. ` +
+                  "PatientPlex only checks the key read-only; campaigns are created and funded in OpenAI Ads Manager. " +
+                  (info?.eligibility_note ? `${info.eligibility_note} ` : "") +
+                  (info?.docs_url ? `Docs: ${info.docs_url}` : ""),
+                type: "info",
+              });
             }}
+          />
+          <IntegrationRow
+            icon={<MessageCircle className="w-4 h-4" />}
+            name="AI Model Provider"
+            status={mapIntegrationStatus(integrations?.ai_provider?.status)}
+            detail={integrations?.ai_provider?.detail || "Status unavailable"}
           />
           <IntegrationRow
             icon={<MessageCircle className="w-4 h-4" />}
@@ -602,31 +621,53 @@ function EditField({ label, value, onChange, placeholder }: {
   );
 }
 
-function mapIntegrationStatus(s?: string): "connected" | "pending" | "not_connected" | "ready" | "active_draft" {
+type IntegrationRowStatus =
+  | "connected"
+  | "pending"
+  | "not_connected"
+  | "ready"
+  | "active_draft"
+  | "not_configured"
+  | "invalid"
+  | "not_eligible"
+  | "not_supported"
+  | "error";
+
+function mapIntegrationStatus(s?: string): IntegrationRowStatus {
   if (!s) return "not_connected";
   if (s === "connected") return "connected";
   if (s === "pending") return "pending";
   if (s === "ready") return "ready";
   if (s === "active_draft") return "active_draft";
+  if (s === "not_configured") return "not_configured";
+  if (s === "credentials_invalid" || s === "misconfigured") return "invalid";
+  if (s === "not_eligible") return "not_eligible";
+  if (s === "not_supported") return "not_supported";
+  if (s === "error") return "error";
   return "not_connected";
 }
 
 function IntegrationRow({ icon, name, status, detail, onConnect, onDisconnect, connectLabel, extraAction }: {
   icon: React.ReactNode;
   name: string;
-  status: "connected" | "pending" | "not_connected" | "ready" | "active_draft";
+  status: IntegrationRowStatus;
   detail: string;
   onConnect?: () => void;
   onDisconnect?: () => void;
   connectLabel?: string;
   extraAction?: React.ReactNode;
 }) {
-  const statusConfig = {
+  const statusConfig: Record<IntegrationRowStatus, { icon: React.ReactNode; label: string; cls: string }> = {
     connected: { icon: <CheckCircle2 className="w-4 h-4 text-emerald-600" />, label: "Connected", cls: "bg-emerald-50 text-emerald-600" },
     ready: { icon: <CheckCircle2 className="w-4 h-4 text-cyan-600" />, label: "Ready", cls: "bg-cyan-50 text-cyan-600" },
     active_draft: { icon: <Clock className="w-4 h-4 text-amber-600" />, label: "Draft Mode", cls: "bg-amber-50 text-amber-600" },
     pending: { icon: <Clock className="w-4 h-4 text-amber-600" />, label: "Pending", cls: "bg-amber-50 text-amber-600" },
     not_connected: { icon: <XCircle className="w-4 h-4 text-slate-600" />, label: "Not Connected", cls: "bg-slate-50 text-slate-600" },
+    not_configured: { icon: <XCircle className="w-4 h-4 text-slate-600" />, label: "Not Configured", cls: "bg-slate-50 text-slate-600" },
+    invalid: { icon: <AlertTriangle className="w-4 h-4 text-red-600" />, label: "Credentials Invalid", cls: "bg-red-50 text-red-600" },
+    not_eligible: { icon: <AlertTriangle className="w-4 h-4 text-amber-600" />, label: "Not Eligible", cls: "bg-amber-50 text-amber-600" },
+    not_supported: { icon: <XCircle className="w-4 h-4 text-slate-600" />, label: "Not Supported", cls: "bg-slate-50 text-slate-600" },
+    error: { icon: <AlertTriangle className="w-4 h-4 text-red-600" />, label: "Check Failed", cls: "bg-red-50 text-red-600" },
   };
   const cfg = statusConfig[status];
 

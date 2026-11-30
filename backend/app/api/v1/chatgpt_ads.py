@@ -1,4 +1,8 @@
-"""ChatGPT Ads endpoints — manage sponsored answers in ChatGPT search."""
+"""ChatGPT Ads endpoints — truthful status and local drafts only.
+
+PatientPlex does not create, launch or fund campaigns on OpenAI. The only
+outbound call is the read-only status check in ``check_chatgpt_ads_status``.
+"""
 
 from uuid import UUID
 
@@ -9,7 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.auth import get_current_doctor
 from app.db.session import get_db
 from app.models.doctor import Doctor
-from app.services.chatgpt_ads_engine import ChatGPTAdsEngine
+from app.services.chatgpt_ads_engine import (
+    NOT_SUPPORTED_MESSAGE,
+    ChatGPTAdsEngine,
+    check_chatgpt_ads_status,
+)
 
 router = APIRouter(prefix="/chatgpt-ads", tags=["chatgpt-ads"])
 
@@ -23,19 +31,33 @@ class GenerateContentRequest(BaseModel):
     treatment: str
 
 
+def _found(result: dict) -> dict:
+    if result.get("error") == "Campaign not found":
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return result
+
+
+@router.get("/status")
+async def chatgpt_ads_status(
+    refresh: bool = False,
+    doctor: Doctor = Depends(get_current_doctor),
+):
+    """Integration status: not_configured / misconfigured / credentials_invalid /
+    not_eligible / not_supported / error / connected (only after a successful
+    read-only GET /ad_account)."""
+    return await check_chatgpt_ads_status(use_cache=not refresh)
+
+
 @router.post("/campaigns")
 async def create_chatgpt_campaign(
     body: CreateCampaignRequest,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create a ChatGPT sponsored answer campaign.
-
-    Targets health-related queries relevant to the doctor's specialty.
-    """
+    """Save a local ChatGPT Ads campaign draft. Nothing is sent to OpenAI."""
     if not doctor.onboarding_completed:
         raise HTTPException(
-            status_code=400, detail="Complete onboarding before launching campaigns"
+            status_code=400, detail="Complete onboarding before creating campaigns"
         )
 
     engine = ChatGPTAdsEngine(db)
@@ -47,7 +69,8 @@ async def create_chatgpt_campaign(
     await db.commit()
 
     return {
-        "message": "ChatGPT ads campaign created",
+        "message": "ChatGPT Ads draft saved locally",
+        "note": NOT_SUPPORTED_MESSAGE,
         "campaign_id": str(campaign.id),
         "name": campaign.name,
         "status": campaign.status.value,
@@ -57,24 +80,22 @@ async def create_chatgpt_campaign(
 
 @router.get("/campaigns/{campaign_id}/performance")
 async def get_performance(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get ChatGPT campaign performance metrics."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.get_campaign_performance(campaign_id)
+    """Locally stored metrics for one of the doctor's ChatGPT drafts."""
+    return _found(await ChatGPTAdsEngine(db).get_campaign_performance(campaign_id, doctor.id))
 
 
 @router.post("/campaigns/{campaign_id}/optimize-keywords")
 async def optimize_keywords(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """AI-powered keyword optimization for ChatGPT search queries."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.optimize_keywords(campaign_id)
+    """Keyword suggestions from the static specialty list."""
+    return _found(await ChatGPTAdsEngine(db).optimize_keywords(campaign_id, doctor.id))
 
 
 @router.post("/generate-content")
@@ -83,31 +104,27 @@ async def generate_content(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Generate sponsored answer content for a treatment."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.generate_sponsored_content(doctor.id, body.treatment)
+    """Template sponsored-answer draft from the doctor's own profile."""
+    return await ChatGPTAdsEngine(db).generate_sponsored_content(doctor, body.treatment)
 
 
 @router.put("/campaigns/{campaign_id}/pause")
 async def pause_campaign(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Pause a ChatGPT ads campaign."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.pause_campaign(campaign_id)
+    """Mark a local ChatGPT draft as paused."""
+    return _found(await ChatGPTAdsEngine(db).pause_campaign(campaign_id, doctor.id))
 
 
 @router.put("/campaigns/{campaign_id}/resume")
 async def resume_campaign(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
-    db: AsyncSession = Depends(get_db),
 ):
-    """Resume a paused ChatGPT ads campaign."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.resume_campaign(campaign_id)
+    """Activation is not supported: PatientPlex has no OpenAI campaign to resume."""
+    raise HTTPException(status_code=409, detail=NOT_SUPPORTED_MESSAGE)
 
 
 @router.get("/keyword-suggestions")
@@ -118,16 +135,14 @@ async def keyword_suggestions(
     db: AsyncSession = Depends(get_db),
 ):
     """Get keyword suggestions for ChatGPT ad targeting."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.get_keyword_suggestions(specialty, location)
+    return await ChatGPTAdsEngine(db).get_keyword_suggestions(specialty, location)
 
 
 @router.get("/campaigns/{campaign_id}/roi")
 async def campaign_roi(
-    campaign_id: int,
+    campaign_id: UUID,
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Calculate ROI for a ChatGPT ads campaign."""
-    engine = ChatGPTAdsEngine(db)
-    return await engine.calculate_roi(campaign_id)
+    """ROI estimate from locally stored numbers for one of the doctor's drafts."""
+    return _found(await ChatGPTAdsEngine(db).calculate_roi(campaign_id, doctor.id))
