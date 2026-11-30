@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   ArrowLeft, Phone, PhoneIncoming, PhoneOutgoing, PhoneMissed,
-  Loader2, Filter, MessageCircle, Clock,
+  Loader2, Filter, MessageCircle, Clock, AlertTriangle,
 } from "lucide-react";
 import { getCallStats, getCallLogs } from "@/lib/api";
 
@@ -22,15 +22,24 @@ interface CallLog {
 
 interface CallStats {
   period_days: number;
+  period_start: string;
+  period_end: string;
+  timezone: string;
   total_calls: number;
   answered: number;
   missed: number;
-  recovered_via_whatsapp: number;
-  recovery_rate: number;
-  answer_rate: number;
+  whatsapp_followup_sent: number;
+  followup_rate: number | null;
+  answer_rate: number | null;
 }
 
-const STATUS_OPTIONS = ["ALL", "ANSWERED", "MISSED", "NO_ANSWER", "BUSY"];
+// Must match the backend CallStatus enum; an unknown value is rejected (422).
+const STATUS_OPTIONS = ["ALL", "ANSWERED", "MISSED", "WHATSAPP_TRIGGERED", "BUSY", "VOICEMAIL", "FAILED"];
+const STATUS_LABELS: Record<string, string> = {
+  ALL: "All",
+  WHATSAPP_TRIGGERED: "Missed · WhatsApp sent",
+};
+const STATS_DAYS = 30;
 
 function maskPhone(phone: string): string {
   if (!phone || phone.length < 4) return phone;
@@ -59,22 +68,27 @@ export default function CallsPage() {
   const [stats, setStats] = useState<CallStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("ALL");
+  const [logsError, setLogsError] = useState(false);
+  const [statsError, setStatsError] = useState(false);
+  const seq = useRef(0);
 
-  useEffect(() => { load(); }, [filter]);
-
-  async function load() {
+  const load = useCallback(async (status: string) => {
+    const mine = ++seq.current;
     setLoading(true);
-    try {
-      const [logsData, statsData] = await Promise.allSettled([
-        getCallLogs(filter),
-        getCallStats(),
-      ]);
-      if (logsData.status === "fulfilled") setLogs(logsData.value.call_logs || []);
-      if (statsData.status === "fulfilled") setStats(statsData.value);
-    } finally {
-      setLoading(false);
-    }
-  }
+    const [logsData, statsData] = await Promise.allSettled([
+      getCallLogs(status),
+      getCallStats(STATS_DAYS),
+    ]);
+    if (mine !== seq.current) return;
+    // A failed request clears its section instead of leaving old numbers.
+    setLogs(logsData.status === "fulfilled" ? logsData.value.call_logs || [] : []);
+    setLogsError(logsData.status === "rejected");
+    setStats(statsData.status === "fulfilled" ? statsData.value : null);
+    setStatsError(statsData.status === "rejected");
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { load(filter); }, [filter, load]);
 
   const statusBadge = (s: string) => {
     const m: Record<string, string> = {
@@ -100,14 +114,28 @@ export default function CallsPage() {
       </div>
 
       {/* Stats Row */}
-      {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <StatCard label="Total Calls" value={stats.total_calls} icon={<Phone className="w-4 h-4 text-slate-900" />} />
-          <StatCard label="Answered" value={stats.answered} color="text-emerald-600" icon={<PhoneIncoming className="w-4 h-4 text-emerald-600" />} />
-          <StatCard label="Missed" value={stats.missed} color="text-red-600" icon={<PhoneMissed className="w-4 h-4 text-red-600" />} />
-          <StatCard label="Recovered" value={stats.recovered_via_whatsapp} color="text-cyan-600" icon={<MessageCircle className="w-4 h-4 text-cyan-600" />} />
+      {(statsError || logsError) && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">
+            Could not load {statsError && logsError ? "call stats or the call log" : statsError ? "call stats" : "the call log"}.
+          </span>
+          <button onClick={() => load(filter)} className="text-xs font-medium underline">Retry</button>
         </div>
       )}
+      <div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <StatCard label="Total Calls" value={stats?.total_calls} unavailable={statsError} icon={<Phone className="w-4 h-4 text-slate-900" />} />
+          <StatCard label="Answered" value={stats?.answered} unavailable={statsError} color="text-emerald-600" icon={<PhoneIncoming className="w-4 h-4 text-emerald-600" />} />
+          <StatCard label="Missed" value={stats?.missed} unavailable={statsError} color="text-red-600" icon={<PhoneMissed className="w-4 h-4 text-red-600" />} />
+          <StatCard label="WhatsApp follow-up sent" value={stats?.whatsapp_followup_sent} unavailable={statsError} color="text-cyan-600" icon={<MessageCircle className="w-4 h-4 text-cyan-600" />} />
+        </div>
+        <p className="text-[11px] text-slate-400 mt-1.5">
+          {stats
+            ? `Last ${stats.period_days} days (${stats.period_start} → ${stats.period_end}, ${stats.timezone}). Follow-up sent to missed callers; not a confirmed booking.`
+            : `Last ${STATS_DAYS} days`}
+        </p>
+      </div>
 
       {/* Filter */}
       <div className="flex items-center gap-2 flex-wrap">
@@ -117,7 +145,7 @@ export default function CallsPage() {
             className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
               filter === s ? "bg-emerald-600 text-white" : "bg-slate-50 text-slate-500 border border-slate-200 hover:border-slate-300"
             }`}>
-            {s === "ALL" ? "All" : s.replace("_", " ")}
+            {STATUS_LABELS[s] || s.replace(/_/g, " ")}
           </button>
         ))}
       </div>
@@ -127,7 +155,7 @@ export default function CallsPage() {
         <div className="flex justify-center py-12">
           <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
         </div>
-      ) : logs.length === 0 ? (
+      ) : logsError ? null : logs.length === 0 ? (
         <div className="bg-white rounded-xl p-8 text-center border border-slate-200">
           <Phone className="w-10 h-10 text-slate-600 mx-auto mb-2" />
           <p className="text-slate-500">No calls found.</p>
@@ -173,12 +201,16 @@ export default function CallsPage() {
   );
 }
 
-function StatCard({ label, value, color, icon }: { label: string; value: number; color?: string; icon?: React.ReactNode }) {
+function StatCard({ label, value, color, icon, unavailable }: {
+  label: string; value: number | undefined; color?: string; icon?: React.ReactNode; unavailable?: boolean;
+}) {
+  // "0" is a real zero; "—" means the figure failed to load; "…" while loading.
+  const shown = unavailable ? "—" : value === undefined ? "…" : value;
   return (
-    <div className="bg-white rounded-xl p-3 border border-slate-200 text-center">
+    <div className={`bg-white rounded-xl p-3 border text-center ${unavailable ? "border-dashed border-slate-300" : "border-slate-200"}`}>
       {icon && <div className="flex justify-center mb-1">{icon}</div>}
       <div className="text-xs text-slate-600">{label}</div>
-      <div className={`text-xl font-bold ${color || "text-slate-900"}`}>{value}</div>
+      <div className={`text-xl font-bold ${unavailable ? "text-slate-400" : color || "text-slate-900"}`}>{shown}</div>
     </div>
   );
 }
