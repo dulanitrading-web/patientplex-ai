@@ -4,9 +4,14 @@ Uses the GA4 Measurement Protocol for server-side event tracking
 and the GA4 Data API for pulling analytics reports.
 
 Server-side tracking ensures:
-- Ad click → WhatsApp → Booking → Attended conversion chain is tracked
+- Ad click -> WhatsApp -> Booking -> Attended conversion chain is tracked
 - Events fire even when patient doesn't visit the website (WhatsApp-only flow)
 - Revenue attribution works end-to-end
+
+NOTE: The Data API (runReport, runRealtimeReport) requires OAuth2 credentials
+or a Google service account key — NOT the Measurement Protocol API secret.
+Until GA4_OAUTH_TOKEN or a service account JSON is configured, the reporting
+endpoints will return {"status": "not_configured"} with a clear message.
 """
 
 import logging
@@ -151,38 +156,52 @@ class GA4Service:
             "dimensions": [{"name": d} for d in default_dims],
         }
 
+        # The GA4 Data API requires OAuth2 or service account auth.
+        # GA4_API_SECRET is the Measurement Protocol secret — wrong for this API.
+        ga4_oauth_token = getattr(settings, "GA4_OAUTH_TOKEN", None) or ""
+        if not ga4_oauth_token:
+            logger.info("GA4 reporting unavailable: GA4_OAUTH_TOKEN not configured (Measurement Protocol secret cannot authenticate the Data API)")
+            return {
+                "status": "not_configured",
+                "message": "GA4 reporting requires OAuth2 or service account credentials. Set GA4_OAUTH_TOKEN or configure a service account.",
+            }
+
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.post(
                     f"{GA4_DATA_API_BASE}/properties/{self.property_id}:runReport",
                     json=body,
-                    headers={"Authorization": f"Bearer {settings.GA4_API_SECRET}"},
+                    headers={"Authorization": f"Bearer {ga4_oauth_token}"},
                     timeout=15,
                 )
                 resp.raise_for_status()
                 return resp.json()
         except Exception as exc:
             logger.warning("GA4 report failed: %s", exc)
-            return {"status": "unavailable"}
+            return {"status": "unavailable", "error": str(type(exc).__name__)}
 
     async def get_realtime_report(self) -> dict:
         """Pull realtime data from GA4."""
         if not self.property_id:
             return {"status": "not_configured"}
 
+        ga4_oauth_token = getattr(settings, "GA4_OAUTH_TOKEN", None) or ""
+        if not ga4_oauth_token:
+            return {"status": "not_configured", "message": "GA4 OAuth token not configured"}
+
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.post(
                     f"{GA4_DATA_API_BASE}/properties/{self.property_id}:runRealtimeReport",
                     json={"metrics": [{"name": "activeUsers"}]},
-                    headers={"Authorization": f"Bearer {settings.GA4_API_SECRET}"},
+                    headers={"Authorization": f"Bearer {ga4_oauth_token}"},
                     timeout=10,
                 )
                 resp.raise_for_status()
                 return resp.json()
         except Exception as exc:
             logger.warning("GA4 realtime failed: %s", exc)
-            return {"status": "unavailable"}
+            return {"status": "unavailable", "error": str(type(exc).__name__)}
 
 
 ga4_service = GA4Service()

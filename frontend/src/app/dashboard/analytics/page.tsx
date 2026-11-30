@@ -103,8 +103,9 @@ export default function AnalyticsPage() {
   const qualifiedLeads = totalBooked;
   const totalAttended = appointments?.attended || 0;
   const totalSpend = campaigns?.total_spend || 0;
-  const costPerLead = totalEnquiries > 0 ? Math.round(totalSpend / totalEnquiries) : 0;
-  const costPerAppointment = totalBooked > 0 ? Math.round(totalSpend / totalBooked) : 0;
+  // Distinguish "no spend" from "zero cost" — show "—" when spend data is missing
+  const costPerLead = totalSpend > 0 && totalEnquiries > 0 ? Math.round(totalSpend / totalEnquiries) : null;
+  const costPerAppointment = totalSpend > 0 && totalBooked > 0 ? Math.round(totalSpend / totalBooked) : null;
 
   const funnelStages = funnel?.stages || [
     { stage: "Clicks", count: campaigns?.total_clicks || 0, conversion_rate: 100 },
@@ -176,13 +177,15 @@ export default function AnalyticsPage() {
         <KpiCard
           icon={<IndianRupee className="w-5 h-5" />}
           label="Cost Per Lead"
-          value={`₹${fmt(costPerLead)}`}
+          value={costPerLead !== null ? `₹${fmt(costPerLead)}` : "—"}
+          sub={totalSpend === 0 && totalEnquiries > 0 ? "No ad spend recorded" : undefined}
           color="amber"
         />
         <KpiCard
           icon={<IndianRupee className="w-5 h-5" />}
           label="Cost Per Appointment"
-          value={`₹${fmt(costPerAppointment)}`}
+          value={costPerAppointment !== null ? `₹${fmt(costPerAppointment)}` : "—"}
+          sub={totalSpend === 0 && totalBooked > 0 ? "No ad spend recorded" : undefined}
           color="rose"
         />
       </div>

@@ -163,12 +163,20 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [launching, setLaunching] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [period, setPeriod] = useState<Period>("30d");
   const [showPeriodMenu, setShowPeriodMenu] = useState(false);
 
-  const greeting = useMemo(() => getGreeting(), []);
-  const dateStr = useMemo(() => getDateString(), []);
+  // Use state + useEffect to avoid hydration mismatch (React error #418).
+  // getGreeting() and getDateString() use `new Date()` which differs between
+  // server render and client hydration.
+  const [greeting, setGreeting] = useState("");
+  const [dateStr, setDateStr] = useState("");
+
+  useEffect(() => {
+    setGreeting(getGreeting());
+    setDateStr(getDateString());
+  }, []);
 
   const loadDashboard = useCallback(async (selectedPeriod?: Period) => {
     const p = selectedPeriod || period;
@@ -327,9 +335,11 @@ export default function DashboardPage() {
           </button>
 
           {/* Last updated */}
-          <span className="text-[11px] text-slate-400 hidden sm:inline">
-            Updated {lastUpdated.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-          </span>
+          {lastUpdated && (
+            <span className="text-[11px] text-slate-400 hidden sm:inline">
+              Updated {lastUpdated.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+            </span>
+          )}
         </div>
       </motion.div>
 
@@ -382,9 +392,11 @@ export default function DashboardPage() {
             value: totalLeads > 0 ? fmt(totalLeads) : "—",
             change: leadStats?.change_pct,
             color: "violet" as const,
-            sub: totalLeads > 0
-              ? `${Math.round((totalLeads / Math.max(totalClicks, 1)) * 100)}% conversion`
-              : "Leads auto-tracked",
+            sub: totalLeads > 0 && totalClicks > 0
+              ? `${Math.round((totalLeads / totalClicks) * 100)}% conversion`
+              : totalLeads > 0
+                ? `${totalLeads} lead${totalLeads !== 1 ? "s" : ""} tracked`
+                : "Leads auto-tracked",
             sparkData: leadStats?.daily_trend?.map(d => d.count),
           },
           {
@@ -410,17 +422,19 @@ export default function DashboardPage() {
           {
             icon: <Target className="w-4 h-4" />,
             label: "Cost per Patient",
-            value: totalAttended > 0
+            value: totalSpend > 0 && totalAttended > 0
               ? fmtCurrency(Math.round(totalSpend / totalAttended))
-              : totalLeads > 0
+              : totalSpend > 0 && totalLeads > 0
                 ? fmtCurrency(Math.round(totalSpend / totalLeads))
                 : "—",
             color: "rose" as const,
-            sub: totalAttended > 0
-              ? `${totalAttended} patients acquired`
-              : totalLeads > 0
+            sub: totalSpend > 0 && totalAttended > 0
+              ? `${totalAttended} patients · ${fmtCurrency(totalSpend)} spend`
+              : totalSpend > 0 && totalLeads > 0
                 ? `per lead · ${totalLeads} leads`
-                : "Needs data",
+                : totalSpend === 0 && (totalAttended > 0 || totalLeads > 0)
+                  ? "No ad spend recorded"
+                  : "Needs data",
           },
         ].map((m, i) => (
           <motion.div
@@ -451,11 +465,28 @@ export default function DashboardPage() {
           </div>
 
           <div className="space-y-3">
-            <FunnelRow label="Impressions" value={totalImpressions} total={totalImpressions || 1} color="bg-sky-500" icon={<Eye className="w-3.5 h-3.5" />} />
-            <FunnelRow label="Clicks" value={totalClicks} total={totalImpressions || 1} color="bg-blue-500" icon={<MousePointerClick className="w-3.5 h-3.5" />} />
-            <FunnelRow label="Leads / Enquiries" value={totalLeads} total={totalImpressions || 1} color="bg-violet-500" icon={<UserPlus className="w-3.5 h-3.5" />} />
-            <FunnelRow label="Booked" value={totalBooked} total={totalImpressions || 1} color="bg-amber-500" icon={<Calendar className="w-3.5 h-3.5" />} />
-            <FunnelRow label="Attended" value={totalAttended} total={totalImpressions || 1} color="bg-emerald-500" icon={<CheckCircle2 className="w-3.5 h-3.5" />} />
+            {(() => {
+              // Use the top-of-funnel value as the denominator.
+              // If impressions are 0, fall back to the highest non-zero stage
+              // so percentages are relative to something real. If nothing exists,
+              // use 0 to show "—" instead of fake rates.
+              const funnelTop = totalImpressions > 0
+                ? totalImpressions
+                : totalClicks > 0
+                  ? totalClicks
+                  : totalLeads > 0
+                    ? totalLeads
+                    : 0;
+              return (
+                <>
+                  <FunnelRow label="Impressions" value={totalImpressions} total={funnelTop} color="bg-sky-500" icon={<Eye className="w-3.5 h-3.5" />} />
+                  <FunnelRow label="Clicks" value={totalClicks} total={funnelTop} color="bg-blue-500" icon={<MousePointerClick className="w-3.5 h-3.5" />} />
+                  <FunnelRow label="Leads / Enquiries" value={totalLeads} total={funnelTop} color="bg-violet-500" icon={<UserPlus className="w-3.5 h-3.5" />} />
+                  <FunnelRow label="Booked" value={totalBooked} total={funnelTop} color="bg-amber-500" icon={<Calendar className="w-3.5 h-3.5" />} />
+                  <FunnelRow label="Attended" value={totalAttended} total={funnelTop} color="bg-emerald-500" icon={<CheckCircle2 className="w-3.5 h-3.5" />} />
+                </>
+              );
+            })()}
           </div>
 
           {/* Funnel drop-off indicators */}
@@ -862,7 +893,7 @@ function MiniSparkline({ data, color }: { data: number[]; color: string }) {
 function FunnelRow({ label, value, total, color, icon }: {
   label: string; value: number; total: number; color: string; icon?: React.ReactNode;
 }) {
-  const pct = total > 0 ? Math.round((value / total) * 100) : 0;
+  const pct = total > 0 ? Math.round((value / total) * 100) : null;
   const ref = useRef(null);
   const isInView = useInView(ref, { once: true, margin: "-40px" });
 
@@ -874,14 +905,14 @@ function FunnelRow({ label, value, total, color, icon }: {
           {label}
         </span>
         <span className="font-medium text-slate-800 tabular-nums">
-          {fmt(value)} <span className="text-slate-400 text-xs">({pct}%)</span>
+          {fmt(value)} {pct !== null && <span className="text-slate-400 text-xs">({pct}%)</span>}
         </span>
       </div>
       <div className="h-2 bg-slate-50 rounded-full overflow-hidden">
         <motion.div
           className={`h-full ${color} rounded-full`}
           initial={{ width: 0 }}
-          animate={isInView ? { width: `${Math.max(pct, value > 0 ? 2 : 0)}%` } : { width: 0 }}
+          animate={isInView ? { width: `${Math.max(pct ?? 0, value > 0 ? 2 : 0)}%` } : { width: 0 }}
           transition={{ duration: 0.8, ease: "easeOut", delay: 0.1 }}
         />
       </div>

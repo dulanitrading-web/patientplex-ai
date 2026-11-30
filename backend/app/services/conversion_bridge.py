@@ -92,36 +92,44 @@ class ConversionBridge:
 
     async def track_appointment_booked(
         self,
-        doctor_id: UUID,
-        patient_phone: str,
-        treatment: str,
-        source_campaign_id: UUID | None = None,
-        gclid: str | None = None,
+        appointment_or_doctor_id,
+        patient_phone: str | None = None,
+        treatment: str | None = None,
+        campaign_id: UUID | None = None,
     ) -> dict:
         """Track an appointment booking as a conversion.
 
-        This is the primary conversion event. It tells Google Ads
-        'this click resulted in a patient booking.'
+        Accepts either an Appointment object or individual args (doctor_id, phone, treatment).
+        This is the primary conversion event.
         """
-        conversion_value = self._estimate_treatment_value(treatment)
+        # Support both call styles: (appointment) or (doctor_id, phone, treatment)
+        from app.models.conversation import Appointment
+        if isinstance(appointment_or_doctor_id, Appointment):
+            appt = appointment_or_doctor_id
+            doctor_id = appt.doctor_id
+            patient_phone = appt.patient_phone
+            treatment = appt.treatment
+        else:
+            doctor_id = appointment_or_doctor_id
 
-        # Record the conversion event
+        conversion_value = self._estimate_treatment_value(treatment or "")
+
+        # Record the conversion event — use actual model column names
         event = ConversionEvent(
             doctor_id=doctor_id,
             patient_phone=patient_phone,
             stage=ConversionStage.BOOKING_CONFIRMED,
-            source_channel=self._detect_source_channel(source_campaign_id),
-            source_campaign_id=source_campaign_id,
+            source_channel=self._detect_source_channel(campaign_id),
+            campaign_id=campaign_id,
             treatment=treatment,
-            conversion_value=conversion_value,
-            gclid=gclid,
+            revenue_inr=conversion_value,
         )
         self.db.add(event)
 
         # Update campaign conversion count
-        if source_campaign_id:
+        if campaign_id:
             result = await self.db.execute(
-                select(Campaign).where(Campaign.id == source_campaign_id)
+                select(Campaign).where(Campaign.id == campaign_id)
             )
             campaign = result.scalar_one_or_none()
             if campaign:
@@ -131,19 +139,11 @@ class ConversionBridge:
                     campaign.name, campaign.conversions,
                 )
 
-        # Upload to Google Ads as offline conversion (if gclid available)
-        google_upload_status = "no_gclid"
-        if gclid:
-            google_upload_status = await self._upload_to_google_ads(
-                doctor_id, gclid, CONVERSION_ACTIONS["appointment_booked"],
-                conversion_value, datetime.now(timezone.utc),
-            )
-
         await self.db.flush()
 
         logger.info(
-            "Appointment booked conversion tracked: doctor=%s, treatment=%s, value=₹%s, gclid=%s",
-            doctor_id, treatment, conversion_value, gclid or "none",
+            "Appointment booked conversion tracked: doctor=%s, treatment=%s, value=INR %s",
+            doctor_id, treatment, conversion_value,
         )
 
         return {

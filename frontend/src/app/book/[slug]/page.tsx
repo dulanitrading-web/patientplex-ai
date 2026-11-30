@@ -56,12 +56,14 @@ export default function PublicBookingPage() {
   const [booking, setBooking] = useState(false);
   const [bookingResult, setBookingResult] = useState<any>(null);
 
-  // Date navigation
-  const [weekStart, setWeekStart] = useState(() => {
+  // Date navigation — initialized in useEffect to avoid hydration mismatch
+  const [weekStart, setWeekStart] = useState<Date>(new Date(2026, 0, 5)); // SSR placeholder (a Monday)
+
+  useEffect(() => {
     const d = new Date();
     d.setDate(d.getDate() - d.getDay() + 1); // Monday
-    return d;
-  });
+    setWeekStart(d);
+  }, []);
 
   useEffect(() => {
     fetchDoctor();

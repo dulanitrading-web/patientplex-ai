@@ -94,6 +94,7 @@ class BookingEngine:
         appointment_time: str,  # HH:MM
         conversation_id: uuid.UUID | None = None,
         source: str = "whatsapp",
+        exclude_appointment_id: uuid.UUID | None = None,
     ) -> dict:
         """Book an appointment — the main booking method.
 
@@ -117,21 +118,23 @@ class BookingEngine:
         # Check for duplicate booking (same doctor + patient + date + time within 30 min)
         duplicate_window_start = (appt_datetime - timedelta(minutes=30)).time()
         duplicate_window_end = (appt_datetime + timedelta(minutes=30)).time()
-        dup_result = await self.db.execute(
-            select(Appointment).where(
-                and_(
-                    Appointment.doctor_id == doctor.id,
-                    Appointment.patient_phone == patient_phone,
-                    Appointment.appointment_date == appt_date,
-                    Appointment.appointment_time >= duplicate_window_start,
-                    Appointment.appointment_time <= duplicate_window_end,
-                    Appointment.status.in_([
-                        AppointmentStatus.CONFIRMED,
-                        AppointmentStatus.REMINDED,
-                    ]),
-                )
+        dup_query = select(Appointment).where(
+            and_(
+                Appointment.doctor_id == doctor.id,
+                Appointment.patient_phone == patient_phone,
+                Appointment.appointment_date == appt_date,
+                Appointment.appointment_time >= duplicate_window_start,
+                Appointment.appointment_time <= duplicate_window_end,
+                Appointment.status.in_([
+                    AppointmentStatus.CONFIRMED,
+                    AppointmentStatus.REMINDED,
+                ]),
             )
         )
+        # During reschedule, exclude the original appointment from duplicate check
+        if exclude_appointment_id:
+            dup_query = dup_query.where(Appointment.id != exclude_appointment_id)
+        dup_result = await self.db.execute(dup_query)
         existing = dup_result.scalar_one_or_none()
         if existing:
             logger.info(
@@ -167,12 +170,13 @@ class BookingEngine:
                    for slot in availability.get("slots", [])):
             return {"success": False, "error": "Requested slot is unavailable"}
 
-        # Check existing local appointments, including when no calendar is connected.
+        # Check existing local appointments with row-level lock to prevent
+        # concurrent double bookings (PostgreSQL FOR UPDATE; harmless no-op on SQLite).
         result = await self.db.execute(select(Appointment).where(
             Appointment.doctor_id == doctor.id,
             Appointment.appointment_date == appt_date,
             Appointment.status.in_([AppointmentStatus.CONFIRMED, AppointmentStatus.REMINDED]),
-        ))
+        ).with_for_update())
         requested_start = hour * 60 + minute
         requested_end = requested_start + settings.SLOT_DURATION_MINUTES
         for booked in result.scalars().all():
@@ -180,21 +184,8 @@ class BookingEngine:
             if requested_start < booked_start + booked.duration_minutes and booked_start < requested_end:
                 return {"success": False, "error": "Requested slot is unavailable"}
 
-        # Step 1: Book on Google Calendar
-        google_event_id = None
-        try:
-            if doctor.google_calendar_connected:
-                cal_result = await self.calendar.book_slot(
-                    str(doctor.id), appt_datetime, patient_name, patient_phone, treatment, self.db
-                )
-                google_event_id = cal_result.get("event_id")
-                if not google_event_id:
-                    return {"success": False, "error": "Calendar booking failed"}
-        except Exception as exc:
-            logger.warning("Calendar booking failed (%s)", type(exc).__name__)
-            return {"success": False, "error": "Calendar booking failed"}
-
-        # Step 2: Create appointment record
+        # Step 1: Persist the appointment record FIRST (before any external calls).
+        # This ensures the local state is durable; calendar sync follows.
         appointment = Appointment(
             doctor_id=doctor.id,
             conversation_id=conversation_id,
@@ -204,12 +195,34 @@ class BookingEngine:
             appointment_date=appt_date,
             appointment_time=appt_time,
             duration_minutes=settings.SLOT_DURATION_MINUTES,
-            google_event_id=google_event_id,
+            google_event_id=None,  # Filled after calendar sync
             status=AppointmentStatus.CONFIRMED,
             confirmation_sent=False,
         )
         self.db.add(appointment)
         await self.db.flush()
+
+        # Step 2: Sync to Google Calendar (non-blocking — appointment exists locally).
+        google_event_id = None
+        calendar_sync_status = "not_applicable"
+        try:
+            if doctor.google_calendar_connected:
+                cal_result = await self.calendar.book_slot(
+                    str(doctor.id), appt_datetime, patient_name, patient_phone, treatment, self.db
+                )
+                google_event_id = cal_result.get("event_id")
+                if google_event_id:
+                    appointment.google_event_id = google_event_id
+                    calendar_sync_status = "synced"
+                else:
+                    calendar_sync_status = "failed"
+                    logger.warning("Calendar returned no event_id for appointment %s", appointment.id)
+        except Exception as exc:
+            calendar_sync_status = "failed"
+            logger.warning(
+                "Calendar sync failed for appointment %s (%s) — appointment saved locally",
+                appointment.id, type(exc).__name__,
+            )
 
         # Step 3: Update conversation if linked
         if conversation_id:
@@ -314,35 +327,62 @@ class BookingEngine:
         if not appointment:
             return {"success": False, "error": "Appointment not found"}
 
+        # Guard: cannot cancel already-cancelled, attended, or no-show appointments
+        if appointment.status in (AppointmentStatus.CANCELLED, AppointmentStatus.ATTENDED, AppointmentStatus.NO_SHOW):
+            return {"success": False, "error": f"Cannot cancel a {appointment.status.value} appointment"}
+
         appointment.status = AppointmentStatus.CANCELLED
 
-        # Notify the other party
-        if cancelled_by == "patient":
-            await self.notifier.notify_cancellation(doctor, appointment)
-            # Let patient know
-            await whatsapp_service.send_message(
-                to=appointment.patient_phone.replace("+", ""),
-                message=(
-                    f"Your appointment with Dr. {doctor.full_name} on "
-                    f"{appointment.appointment_date.strftime('%d %b')} at "
-                    f"{appointment.appointment_time.strftime('%I:%M %p')} has been cancelled.\n\n"
-                    f"Reply *BOOK* to schedule a new appointment."
-                ),
-            )
-        else:
-            await whatsapp_service.send_message(
-                to=appointment.patient_phone.replace("+", ""),
-                message=(
-                    f"Unfortunately, Dr. {doctor.full_name} needs to reschedule your "
-                    f"appointment on {appointment.appointment_date.strftime('%d %b')}.\n\n"
-                    f"Would you like to pick a new time? Reply *YES* and I'll show available slots."
-                ),
-            )
+        # Notify the other party (non-blocking — don't fail the cancellation)
+        try:
+            if cancelled_by == "patient":
+                await self.notifier.notify_cancellation(doctor, appointment)
+                await whatsapp_service.send_message(
+                    to=appointment.patient_phone.replace("+", ""),
+                    message=(
+                        f"Your appointment with Dr. {doctor.full_name} on "
+                        f"{appointment.appointment_date.strftime('%d %b')} at "
+                        f"{appointment.appointment_time.strftime('%I:%M %p')} has been cancelled.\n\n"
+                        f"Reply *BOOK* to schedule a new appointment."
+                    ),
+                )
+            else:
+                await whatsapp_service.send_message(
+                    to=appointment.patient_phone.replace("+", ""),
+                    message=(
+                        f"Unfortunately, Dr. {doctor.full_name} needs to reschedule your "
+                        f"appointment on {appointment.appointment_date.strftime('%d %b')}.\n\n"
+                        f"Would you like to pick a new time? Reply *YES* and I'll show available slots."
+                    ),
+                )
+        except Exception:
+            logger.warning("Cancellation notification failed for appointment %s", appointment_id)
 
-        # TODO: Remove Google Calendar event if google_event_id exists
+        # Cancel the Google Calendar event
+        calendar_sync_status = "not_applicable"
+        if appointment.google_event_id and doctor.google_calendar_connected:
+            try:
+                await self.calendar.delete_event(
+                    str(doctor.id), appointment.google_event_id, self.db
+                )
+                calendar_sync_status = "deleted"
+                logger.info(
+                    "Deleted calendar event %s for cancelled appointment %s",
+                    appointment.google_event_id, appointment_id,
+                )
+            except Exception as exc:
+                calendar_sync_status = "failed"
+                logger.warning(
+                    "Failed to delete calendar event %s for appointment %s: %s",
+                    appointment.google_event_id, appointment_id, type(exc).__name__,
+                )
 
         await self.db.commit()
-        return {"success": True, "appointment_id": str(appointment_id)}
+        return {
+            "success": True,
+            "appointment_id": str(appointment_id),
+            "calendar_sync": calendar_sync_status,
+        }
 
     async def reschedule_appointment(
         self,
@@ -351,7 +391,12 @@ class BookingEngine:
         new_date: str,
         new_time: str,
     ) -> dict:
-        """Reschedule an appointment to a new date/time."""
+        """Reschedule an appointment to a new date/time.
+
+        Atomic: the original appointment is only marked RESCHEDULED after the
+        replacement slot has been successfully reserved. If the new slot is
+        unavailable or any write fails, the original remains CONFIRMED.
+        """
         result = await self.db.execute(
             select(Appointment).where(
                 and_(Appointment.id == appointment_id, Appointment.doctor_id == doctor.id)
@@ -361,11 +406,10 @@ class BookingEngine:
         if not appointment:
             return {"success": False, "error": "Appointment not found"}
 
-        # Cancel old and create new
-        appointment.status = AppointmentStatus.RESCHEDULED
-        await self.db.commit()
+        if appointment.status not in (AppointmentStatus.CONFIRMED, AppointmentStatus.REMINDED):
+            return {"success": False, "error": f"Cannot reschedule a {appointment.status.value} appointment"}
 
-        # Book the new slot
+        # --- Attempt to book the new slot FIRST (original stays confirmed) ---
         new_booking = await self.book_appointment(
             doctor=doctor,
             patient_name=appointment.patient_name,
@@ -375,7 +419,29 @@ class BookingEngine:
             appointment_time=new_time,
             conversation_id=appointment.conversation_id,
             source="reschedule",
+            exclude_appointment_id=appointment.id,
         )
+
+        if not new_booking.get("success"):
+            # New slot unavailable — original remains confirmed, nothing changed
+            return new_booking
+
+        # --- New slot reserved successfully: mark the original as rescheduled ---
+        appointment.status = AppointmentStatus.RESCHEDULED
+
+        # Cancel the old Google Calendar event if one exists
+        if appointment.google_event_id and doctor.google_calendar_connected:
+            try:
+                await self.calendar.delete_event(
+                    str(doctor.id), appointment.google_event_id, self.db
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to delete old calendar event %s during reschedule",
+                    appointment.google_event_id,
+                )
+
+        await self.db.commit()
 
         return new_booking
 

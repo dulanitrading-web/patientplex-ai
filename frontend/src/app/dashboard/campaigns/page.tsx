@@ -64,11 +64,32 @@ export default function CampaignsPage() {
   const [campaignDetails, setCampaignDetails] = useState<Record<string, Campaign>>({});
   const [platformFilter, setPlatformFilter] = useState<string>("ALL");
 
+  const [fetchState, setFetchState] = useState<"idle" | "loaded" | "error" | "disabled">("idle");
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [lastSync, setLastSync] = useState<string | null>(null);
+
   const loadCampaigns = useCallback(async () => {
     try {
       const data = await getCampaigns();
       setCampaigns(data.campaigns || []);
-    } catch {
+      setFetchState("loaded");
+      setFetchError(null);
+      setLastSync(data.last_sync || new Date().toISOString());
+    } catch (err: any) {
+      // Distinguish disabled (ADS_ENABLED=false → 404) from actual failures.
+      // ApiError has .status directly on the error object, not on .response
+      const status = err?.status || err?.response?.status;
+      if (status === 404 || status === 403) {
+        setFetchState("disabled");
+        setFetchError("Campaign management is not enabled for this account.");
+      } else {
+        setFetchState("error");
+        setFetchError(
+          err?.response?.data?.detail ||
+          err?.message ||
+          "Failed to load campaigns. Please try again."
+        );
+      }
       setCampaigns([]);
     } finally {
       setLoading(false);
@@ -351,8 +372,34 @@ export default function CampaignsPage() {
         </div>
       )}
 
+      {/* ── Last Sync indicator ── */}
+      {lastSync && fetchState === "loaded" && (
+        <div className="text-xs text-slate-400">
+          Last synced: {new Date(lastSync).toLocaleString("en-IN")}
+        </div>
+      )}
+
       {/* ── Campaign Cards ── */}
-      {campaigns.length === 0 ? (
+      {fetchState === "error" ? (
+        <div className="bg-white rounded-xl p-8 border border-red-200 text-center">
+          <AlertCircle className="w-12 h-12 text-red-400 mx-auto mb-3" />
+          <h2 className="text-lg font-semibold text-slate-900 mb-1">Could not load campaigns</h2>
+          <p className="text-red-600 text-sm mb-4">{fetchError}</p>
+          <button
+            onClick={() => { setLoading(true); loadCampaigns(); }}
+            className="inline-block px-5 py-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      ) : fetchState === "disabled" ? (
+        <div className="bg-white rounded-xl p-8 border border-amber-200 text-center">
+          <WifiOff className="w-12 h-12 text-amber-400 mx-auto mb-3" />
+          <h2 className="text-lg font-semibold text-slate-900 mb-1">Campaigns are disabled</h2>
+          <p className="text-amber-600 text-sm mb-4">{fetchError}</p>
+          <p className="text-slate-500 text-xs">Contact support or check your account settings to enable campaign management.</p>
+        </div>
+      ) : campaigns.length === 0 ? (
         <div className="bg-white rounded-xl p-8 border border-slate-200 text-center">
           <AlertCircle className="w-12 h-12 text-slate-400 mx-auto mb-3" />
           <h2 className="text-lg font-semibold text-slate-900 mb-1">No campaigns yet</h2>

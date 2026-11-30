@@ -113,6 +113,8 @@ async def book_appointment(
     await db.commit()
 
     # Send email confirmation (non-blocking — don't fail the booking)
+    email_status = "not_requested"
+    email_error = None
     if body.patient_email:
         try:
             from app.services.email_service import send_appointment_confirmation
@@ -127,12 +129,20 @@ async def book_appointment(
                 clinic_address=doctor.clinic_address or "",
                 clinic_phone=doctor.phone or "",
             )
-        except Exception:
-            pass  # Don't fail the booking if email fails
+            email_status = "sent"
+        except Exception as exc:
+            email_status = "failed"
+            email_error = str(type(exc).__name__)
+            logger.warning(
+                "Email confirmation failed for appointment %s: %s",
+                appointment.id, email_error,
+            )
 
     return {
         "message": "Appointment booked",
         "appointment": _serialize_appointment(appointment),
+        "email_status": email_status,
+        "email_error": email_error,
     }
 
 
@@ -215,16 +225,23 @@ async def appointment_stats(
     appointments = result.scalars().all()
 
     total = len(appointments)
-    by_status = {}
-    by_treatment = {}
-    total_revenue = 0.0
+    by_status: dict[str, int] = {}
+    by_treatment: dict[str, int] = {}
+    appointment_value = 0.0  # Sum of revenue_amount on attended appointments
+    revenue_recorded_count = 0  # How many attended appointments have a revenue_amount
+    attended_without_revenue = 0  # Attended but no revenue_amount recorded
 
     for a in appointments:
         status_key = a.status.value
         by_status[status_key] = by_status.get(status_key, 0) + 1
         by_treatment[a.treatment] = by_treatment.get(a.treatment, 0) + 1
-        if a.status == AppointmentStatus.ATTENDED and getattr(a, "revenue_amount", None):
-            total_revenue += a.revenue_amount
+        if a.status == AppointmentStatus.ATTENDED:
+            rev = getattr(a, "revenue_amount", None)
+            if rev is not None and rev > 0:
+                appointment_value += rev
+                revenue_recorded_count += 1
+            else:
+                attended_without_revenue += 1
 
     attended = by_status.get("ATTENDED", 0)
     no_show = by_status.get("NO_SHOW", 0)
@@ -232,8 +249,12 @@ async def appointment_stats(
     confirmed = by_status.get("CONFIRMED", 0) + by_status.get("REMINDED", 0)
 
     completed = attended + no_show  # Appointments past their time
-    attendance_rate = round((attended / completed * 100), 1) if completed > 0 else 0
-    cancellation_rate = round((cancelled / total * 100), 1) if total > 0 else 0
+    attendance_rate = round((attended / completed * 100), 1) if completed > 0 else None
+    cancellation_rate = round((cancelled / total * 100), 1) if total > 0 else None
+
+    # Distinguish "measured zero" (all attended have revenue_amount=0)
+    # from "unavailable" (no attended appointments, or none have revenue recorded).
+    revenue_available = revenue_recorded_count > 0 or attended == 0
 
     return {
         "period_days": days,
@@ -246,7 +267,11 @@ async def appointment_stats(
         "cancellation_rate": cancellation_rate,
         "by_treatment": by_treatment,
         "by_status": by_status,
-        "total_revenue": total_revenue,
+        # Revenue breakdown
+        "total_revenue": appointment_value,
+        "revenue_recorded_count": revenue_recorded_count,
+        "attended_without_revenue": attended_without_revenue,
+        "revenue_available": revenue_available,
     }
 
 
