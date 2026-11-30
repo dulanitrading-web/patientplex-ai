@@ -351,38 +351,35 @@ async def verify_whatsapp(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Send a test message to verify WhatsApp number is working.
+    """Check the WhatsApp setup against Meta with read-only calls.
 
-    Marks the configuration as verified when Meta accepts the message.
+    Sends no message. Confirms the token, its permissions, the phone number
+    ID and registration, the webhook subscription, and that the clinic's saved
+    number matches the Meta business number (needed to route patient replies).
+    The verified flag is set only when every blocking check passes and is
+    cleared when one fails, so the Settings badge tracks the real state.
     """
-    if not doctor.whatsapp_number:
-        raise HTTPException(status_code=400, detail="No WhatsApp number configured")
-
-    if not settings.WHATSAPP_API_TOKEN:
-        # Try Twilio WhatsApp as fallback
-        if settings.TWILIO_ACCOUNT_SID:
-            return {
-                "status": "pending",
-                "message": "WhatsApp verification will happen via Twilio when a message is received",
-                "provider": "twilio",
-            }
-        raise HTTPException(status_code=400, detail="WhatsApp API not configured")
-
     from app.services.whatsapp import whatsapp_service
 
-    result = await whatsapp_service.send_message(
-        to=doctor.whatsapp_number.lstrip("+"),
-        message="PatientPlex AI verification message for your clinic.",
-    )
-    if not result.get("messages"):
-        return {
-            "status": "error",
-            "message": result.get("error", "WhatsApp did not accept the verification message"),
-        }
+    if not doctor.whatsapp_number:
+        raise HTTPException(status_code=400, detail="Add your clinic WhatsApp number in Settings first")
 
-    doctor.whatsapp_verified = True
-    await db.commit()
-    return {"status": "verified", "message": "WhatsApp accepted the verification message."}
+    check = await whatsapp_service.check_connection(expected_number=doctor.whatsapp_number)
+    if doctor.whatsapp_verified != check["ok"]:
+        doctor.whatsapp_verified = check["ok"]
+        await db.commit()
+    return {
+        "status": "verified" if check["ok"] else "error",
+        **check,
+    }
+
+
+@router.get("/whatsapp/status")
+async def whatsapp_status(doctor: Doctor = Depends(get_current_doctor)):
+    """Read-only WhatsApp health check without changing stored state."""
+    from app.services.whatsapp import whatsapp_service
+
+    return await whatsapp_service.check_connection(expected_number=doctor.whatsapp_number)
 
 
 # ---------------------------------------------------------------------------

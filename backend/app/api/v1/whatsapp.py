@@ -23,7 +23,9 @@ from app.db.session import get_db, async_session_factory
 from app.models.conversation import Appointment, Conversation, ConversationStatus
 from app.models.doctor import Doctor
 from app.services.ai_receptionist import AIReceptionist
-from app.services.whatsapp import whatsapp_service
+from app.services.whatsapp import DeliveryContext, numbers_match, whatsapp_service
+from app.services.whatsapp_delivery import apply_statuses, extract_statuses
+from app.models.message_delivery import MessageDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,16 @@ def _is_duplicate_message(message_id: str) -> bool:
     return False
 
 router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
+
+# Keep references to fire-and-forget tasks so they are not garbage-collected
+# before they finish.
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 @router.get("/webhook")
@@ -141,9 +153,13 @@ async def receive_message(request: Request):
                     "display_phone": display_phone,
                 })
 
+    statuses = extract_statuses(body)
+    if statuses:
+        _spawn(_process_statuses(statuses))
+
     # Fire background tasks for each message — don't block the 200 response
     for task_data in tasks_to_run:
-        asyncio.create_task(_process_whatsapp_message(
+        _spawn(_process_whatsapp_message(
             sender_phone=task_data["sender_phone"],
             text=task_data["text"],
             phone_number_id=task_data["phone_number_id"],
@@ -151,6 +167,15 @@ async def receive_message(request: Request):
         ))
 
     return {"status": "ok"}
+
+
+async def _process_statuses(statuses: list[dict]) -> None:
+    """Background task: record Meta delivery statuses (sent/delivered/read/failed)."""
+    try:
+        async with async_session_factory() as db:
+            await apply_statuses(db, statuses)
+    except Exception as exc:
+        logger.error("WhatsApp status processing failed: %s", type(exc).__name__)
 
 
 async def _process_whatsapp_message(
@@ -186,7 +211,9 @@ async def _process_whatsapp_message(
                 to=sender_phone,
                 message=response_text,
                 phone_number_id=phone_number_id,
+                delivery=DeliveryContext(db=db, doctor_id=doctor.id, purpose="ai_reply"),
             )
+            await db.commit()
     except Exception as exc:
         logger.error("WhatsApp processing failed: %s", type(exc).__name__)
 
@@ -197,6 +224,7 @@ async def _send_with_retry(
     phone_number_id: str,
     max_attempts: int = 3,
     backoff_seconds: tuple[int, ...] = (30, 120, 600),
+    delivery: DeliveryContext | None = None,
 ) -> dict:
     """Retry explicit rate-limit responses without resending ambiguous deliveries."""
     if max_attempts < 1:
@@ -204,7 +232,7 @@ async def _send_with_retry(
 
     for attempt in range(max_attempts):
         result = await whatsapp_service.send_message(
-            to=to, message=message, phone_number_id=phone_number_id,
+            to=to, message=message, phone_number_id=phone_number_id, delivery=delivery,
         )
         if not result.get("retryable") or attempt + 1 == max_attempts:
             break
@@ -213,26 +241,40 @@ async def _send_with_retry(
     return result
 
 
+def _digits_only(column):
+    """SQL expression stripping common phone formatting characters."""
+    expr = column
+    for ch in (" ", "-", "+", "(", ")", "."):
+        expr = func.replace(expr, ch, "")
+    return expr
+
+
 async def _find_doctor_by_whatsapp(db: AsyncSession, webhook_value: dict) -> Doctor | None:
     """Find the doctor associated with the receiving WhatsApp business number."""
     phone_number_id = webhook_value.get("metadata", {}).get("phone_number_id", "")
     display_phone = webhook_value.get("metadata", {}).get("display_phone_number", "")
 
-    # Match by WhatsApp number (strip formatting)
-    if display_phone:
-        clean = display_phone.replace("+", "").replace(" ", "").replace("-", "")
+    # Match the business number Meta received the message on against the
+    # clinic's saved WhatsApp number (last 10 digits, formatting ignored).
+    clean = "".join(ch for ch in display_phone if ch.isdigit())
+    if len(clean) >= 10:
         result = await db.execute(
-            select(Doctor).where(Doctor.whatsapp_number.contains(clean[-10:]))
+            select(Doctor).where(_digits_only(Doctor.whatsapp_number).contains(clean[-10:]))
         )
-        doctor = result.scalar_one_or_none()
-        if doctor:
-            return doctor
+        candidates = [d for d in result.scalars().all() if numbers_match(d.whatsapp_number, clean)]
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1:
+            logger.error(
+                "WhatsApp business number is saved on %d clinics; refusing to route "
+                "(phone_number_id=%s)", len(candidates), phone_number_id,
+            )
+            return None
 
     logger.warning(
-        "No doctor matched WhatsApp business number phone_number_id=%s display=%s — "
-        "message will not be processed",
+        "No clinic has this WhatsApp business number saved in Settings "
+        "(phone_number_id=%s) — message will not be processed",
         phone_number_id,
-        display_phone,
     )
     return None
 
@@ -304,4 +346,66 @@ async def get_conversation(
         "utm_source": conversation.utm_source,
         "appointment_datetime": conversation.appointment_datetime.isoformat() if conversation.appointment_datetime else None,
         "created_at": conversation.created_at.isoformat(),
+    }
+
+
+@router.get("/deliveries")
+async def list_deliveries(
+    status: str | None = Query(None, description="accepted, sent, delivered, read, failed, rejected, unknown"),
+    problems_only: bool = Query(False, description="Only failed, rejected, or unknown messages"),
+    limit: int = Query(50, ge=1, le=200),
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Outbound patient messages with the delivery status Meta reported.
+
+    Lets the receptionist see failures and take over (call the patient).
+    """
+    query = select(MessageDelivery).where(MessageDelivery.doctor_id == doctor.id)
+    if problems_only:
+        query = query.where(MessageDelivery.status.in_(("failed", "rejected", "unknown")))
+    elif status:
+        query = query.where(MessageDelivery.status == status)
+    rows = (await db.execute(query.order_by(MessageDelivery.created_at.desc()).limit(limit))).scalars().all()
+
+    appointment_ids = {r.appointment_id for r in rows if r.appointment_id}
+    appointments = {}
+    if appointment_ids:
+        appts = await db.execute(
+            select(Appointment).where(
+                Appointment.id.in_(appointment_ids), Appointment.doctor_id == doctor.id
+            )
+        )
+        appointments = {a.id: a for a in appts.scalars().all()}
+
+    def _appt(row):
+        a = appointments.get(row.appointment_id)
+        if a is None:
+            return None
+        return {
+            "id": str(a.id),
+            "patient_name": a.patient_name,
+            "patient_phone": a.patient_phone,
+            "date": a.appointment_date.isoformat() if a.appointment_date else None,
+            "time": a.appointment_time.strftime("%H:%M") if a.appointment_time else None,
+        }
+
+    return {
+        "deliveries": [
+            {
+                "id": str(r.id),
+                "purpose": r.purpose,
+                "status": r.status,
+                "error_category": r.error_category,
+                "error_code": r.error_code,
+                "error_detail": r.error_detail,
+                "recipient_last4": r.recipient_last4,
+                "appointment": _appt(r),
+                "conversation_id": str(r.conversation_id) if r.conversation_id else None,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+            }
+            for r in rows
+        ],
+        "count": len(rows),
     }

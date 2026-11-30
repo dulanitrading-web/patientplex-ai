@@ -198,38 +198,21 @@ async def _handle_meta_account_change(value: dict, db: AsyncSession):
 
 @router.post("/whatsapp/status")
 async def whatsapp_status_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """Handle WhatsApp Cloud API message status updates.
+    """Legacy WhatsApp status callback.
 
-    Statuses: sent, delivered, read, failed
+    Meta delivers statuses to the app's single callback URL
+    (/api/v1/whatsapp/webhook), which records them. This route stays for
+    any configuration that still points here, with the same signature check.
     """
-    body = await request.json()
-    entries = body.get("entry", [])
+    from app.api.v1.whatsapp import verify_meta_signature
+    from app.services.whatsapp_delivery import apply_statuses, extract_statuses
 
-    for entry in entries:
-        changes = entry.get("changes", [])
-        for change in changes:
-            value = change.get("value", {})
-            statuses = value.get("statuses", [])
-
-            for status in statuses:
-                msg_id = status.get("id")
-                msg_status = status.get("status")  # sent, delivered, read, failed
-                recipient = status.get("recipient_id")
-                timestamp = status.get("timestamp")
-
-                logger.info(
-                    "WhatsApp status: msg=%s status=%s recipient=%s",
-                    msg_id, msg_status, recipient,
-                )
-
-                if msg_status == "failed":
-                    errors = status.get("errors", [])
-                    error_msg = errors[0].get("message", "Unknown") if errors else "Unknown"
-                    logger.error("WhatsApp message failed: %s — %s", msg_id, error_msg)
-                    # TODO: Retry or notify doctor
-
-                # TODO: Update conversation record with delivery status
-
+    await verify_meta_signature(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    await apply_statuses(db, extract_statuses(body))
     return {"status": "ok"}
 
 

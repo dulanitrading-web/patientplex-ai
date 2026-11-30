@@ -138,6 +138,33 @@ for idx_name, table, cols in indexes:
     cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({cols})')
     print(f'  ✓ index {idx_name} — OK')
 
+# Migration 010: Outbound WhatsApp delivery tracking
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS message_deliveries (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        doctor_id UUID NOT NULL REFERENCES doctors(id),
+        appointment_id UUID REFERENCES appointments(id) ON DELETE SET NULL,
+        conversation_id UUID REFERENCES conversations(id) ON DELETE SET NULL,
+        channel VARCHAR(20) NOT NULL DEFAULT 'whatsapp',
+        purpose VARCHAR(40) NOT NULL,
+        provider_message_id VARCHAR(128) UNIQUE,
+        recipient_last4 VARCHAR(4),
+        status VARCHAR(20) NOT NULL,
+        error_category VARCHAR(40),
+        error_code INTEGER,
+        error_detail VARCHAR(255),
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+for idx_name, cols in [
+    ('ix_message_deliveries_doctor_id', 'doctor_id'),
+    ('ix_message_deliveries_doctor_status', 'doctor_id, status'),
+    ('ix_message_deliveries_appointment_purpose', 'appointment_id, purpose'),
+]:
+    cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON message_deliveries ({cols})')
+print('  ✓ message_deliveries table — OK')
+
 cur.execute("""
     SELECT a.atttypid = 'staff_role_enum'::regtype
     FROM pg_attribute a

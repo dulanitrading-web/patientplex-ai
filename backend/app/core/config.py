@@ -47,6 +47,18 @@ class Settings(BaseSettings):
     WHATSAPP_API_TOKEN: str = ""
     WHATSAPP_VERIFY_TOKEN: str = ""
     WHATSAPP_PHONE_NUMBER_ID: str = ""  # Meta Cloud API phone number ID
+    # Optional WhatsApp Business Account ID. The read-only connection check
+    # uses it to confirm the app is subscribed to this account's webhooks.
+    WHATSAPP_BUSINESS_ACCOUNT_ID: str = ""
+    # Approved Meta template names for business-initiated messages. Meta only
+    # delivers free-form text inside the 24-hour customer service window, so
+    # reminders and website-booking confirmations need approved templates.
+    WHATSAPP_TEMPLATE_LANGUAGE: str = "en"
+    WHATSAPP_CONFIRMATION_TEMPLATE: str = ""  # body params: doctor, treatment, date, time
+    WHATSAPP_REMINDER_TEMPLATE: str = ""      # body params: doctor, treatment, date, time
+
+    # Wall-clock timezone of appointment dates and times (IANA name)
+    CLINIC_TIMEZONE: str = "Asia/Kolkata"
 
     # Exotel (Primary — Indian voice calls + SMS)
     EXOTEL_API_KEY: str = ""

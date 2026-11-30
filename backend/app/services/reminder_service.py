@@ -5,16 +5,31 @@ Also marks no-shows for appointments past their time.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, cast, select, update, Date, Time
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
-from app.services.whatsapp import whatsapp_service
+from app.core.config import settings
+from app.services.whatsapp import DeliveryContext, whatsapp_service
 
 logger = logging.getLogger(__name__)
+
+
+def clinic_tz() -> ZoneInfo:
+    try:
+        return ZoneInfo(settings.CLINIC_TIMEZONE or "Asia/Kolkata")
+    except Exception:
+        logger.error("Invalid CLINIC_TIMEZONE; falling back to Asia/Kolkata")
+        return ZoneInfo("Asia/Kolkata")
+
+
+def appointment_datetime(appt_date: date, appt_time: time) -> datetime:
+    """Appointment dates and times are clinic wall-clock values."""
+    return datetime.combine(appt_date, appt_time, tzinfo=clinic_tz())
 
 
 class ReminderService:
@@ -73,8 +88,8 @@ class ReminderService:
                     ]),
                     getattr(Appointment, sent_field) == False,
                     # Filter by date range in SQL (appointments on the window days)
-                    Appointment.appointment_date >= window_start.date(),
-                    Appointment.appointment_date <= window_end.date(),
+                    Appointment.appointment_date >= window_start.astimezone(clinic_tz()).date(),
+                    Appointment.appointment_date <= window_end.astimezone(clinic_tz()).date(),
                 )
             )
         )
@@ -84,33 +99,46 @@ class ReminderService:
             # Final precise check combining date+time (SQL lacks a portable
             # date+time concat across all dialects, so this is kept in Python
             # but now operates on a small, pre-filtered result set).
-            appt_dt = datetime.combine(
-                appointment.appointment_date,
-                appointment.appointment_time,
-                tzinfo=timezone.utc,
-            )
+            appt_dt = appointment_datetime(appointment.appointment_date, appointment.appointment_time)
             if not (window_start <= appt_dt <= window_end):
                 continue
 
             hours_until = 24 if is_24h else 2
             try:
-                await whatsapp_service.send_reminder(
+                result = await whatsapp_service.send_reminder(
                     to=appointment.patient_phone,
                     doctor_name=doctor.full_name,
                     treatment=appointment.treatment,
                     time_str=appointment.appointment_time.strftime("%I:%M %p"),
+                    date_str=appointment.appointment_date.strftime("%d %b %Y"),
                     hours_until=hours_until,
+                    delivery=DeliveryContext(
+                        db=db, doctor_id=doctor.id, purpose=f"reminder_{reminder_type}",
+                        appointment_id=appointment.id, dedupe=True,
+                    ),
                 )
-                if is_24h:
-                    appointment.reminder_24h_sent = True
-                else:
-                    appointment.reminder_2h_sent = True
+            except Exception as exc:
+                logger.error("Failed to send %s reminder for %s: %s", reminder_type, appointment.id, type(exc).__name__)
+                summary["errors"] += 1
+                continue
+
+            accepted = bool(result.get("messages")) and not result.get("error")
+            if not accepted and result.get("retryable"):
+                # Throttled: leave the flag unset so the next run retries.
+                summary["errors"] += 1
+                continue
+            # Mark the reminder as handled either way so a rejected or
+            # ambiguous send is not repeated every run. Failures are recorded
+            # in message_deliveries for the receptionist to follow up.
+            setattr(appointment, sent_field, True)
+            if accepted:
                 appointment.status = AppointmentStatus.REMINDED
                 summary[f"{reminder_type}_sent"] += 1
                 logger.info("Sent %s reminder for appointment %s", reminder_type, appointment.id)
-            except Exception as exc:
-                logger.error("Failed to send %s reminder for %s: %s", reminder_type, appointment.id, exc)
+            else:
                 summary["errors"] += 1
+                logger.warning("%s reminder not delivered for appointment %s: %s",
+                               reminder_type, appointment.id, result.get("category"))
 
     async def mark_no_shows(self, db: AsyncSession) -> int:
         """Mark appointments as NO_SHOW if their time has passed (1h grace period).
@@ -128,7 +156,7 @@ class ReminderService:
                         AppointmentStatus.REMINDED,
                     ]),
                     # Only look at appointments on or before the cutoff date
-                    Appointment.appointment_date <= cutoff.date(),
+                    Appointment.appointment_date <= cutoff.astimezone(clinic_tz()).date(),
                 )
             )
         )
@@ -136,7 +164,7 @@ class ReminderService:
         count = 0
 
         for appt in appointments:
-            appt_dt = datetime.combine(appt.appointment_date, appt.appointment_time, tzinfo=timezone.utc)
+            appt_dt = appointment_datetime(appt.appointment_date, appt.appointment_time)
             if appt_dt < cutoff:
                 appt.status = AppointmentStatus.NO_SHOW
                 count += 1

@@ -30,7 +30,7 @@ from app.models.doctor import Doctor
 from app.services.conversion_tracker import ConversionTracker
 from app.services.doctor_notifier import DoctorNotifier
 from app.services.google_calendar import GoogleCalendarService
-from app.services.whatsapp import whatsapp_service
+from app.services.whatsapp import DeliveryContext, whatsapp_service
 
 logger = logging.getLogger(__name__)
 
@@ -269,10 +269,23 @@ class BookingEngine:
         await self.db.commit()
         confirmation_sent = False
         doctor_notified = False
+        delivery = DeliveryContext(
+            db=self.db, doctor_id=doctor.id, purpose="confirmation",
+            appointment_id=appointment.id, conversation_id=conversation_id, dedupe=True,
+        )
         try:
-            response = await whatsapp_service.send_message(
-                to=patient_phone.replace("+", ""), message=confirmation_msg,
-            )
+            if settings.WHATSAPP_CONFIRMATION_TEMPLATE and not conversation_id:
+                # Website/phone bookings have no open 24h WhatsApp window, so
+                # Meta only delivers an approved template.
+                response = await whatsapp_service.send_template_message(
+                    to=patient_phone, template_name=settings.WHATSAPP_CONFIRMATION_TEMPLATE,
+                    params=[f"Dr. {doctor.full_name}", treatment, date_display, time_display],
+                    delivery=delivery,
+                )
+            else:
+                response = await whatsapp_service.send_message(
+                    to=patient_phone.replace("+", ""), message=confirmation_msg, delivery=delivery,
+                )
             confirmation_sent = bool(response.get("messages")) and not response.get("error")
         except Exception:
             logger.warning("Booking confirmation failed")
@@ -304,10 +317,7 @@ class BookingEngine:
 
         await self.db.commit()
 
-        logger.info(
-            "Appointment booked: %s with Dr. %s for %s on %s at %s",
-            patient_name, doctor.full_name, treatment, appointment_date, appointment_time,
-        )
+        logger.info("Appointment booked: id=%s doctor=%s", appointment.id, doctor.id)
 
         return {
             "success": True,
@@ -357,6 +367,10 @@ class BookingEngine:
                         f"{appointment.appointment_time.strftime('%I:%M %p')} has been cancelled.\n\n"
                         f"Reply *BOOK* to schedule a new appointment."
                     ),
+                    delivery=DeliveryContext(
+                        db=self.db, doctor_id=doctor.id, purpose="cancellation",
+                        appointment_id=appointment.id, dedupe=True,
+                    ),
                 )
             else:
                 await whatsapp_service.send_message(
@@ -365,6 +379,10 @@ class BookingEngine:
                         f"Unfortunately, Dr. {doctor.full_name} needs to reschedule your "
                         f"appointment on {appointment.appointment_date.strftime('%d %b')}.\n\n"
                         f"Would you like to pick a new time? Reply *YES* and I'll show available slots."
+                    ),
+                    delivery=DeliveryContext(
+                        db=self.db, doctor_id=doctor.id, purpose="cancellation",
+                        appointment_id=appointment.id, dedupe=True,
                     ),
                 )
         except Exception:

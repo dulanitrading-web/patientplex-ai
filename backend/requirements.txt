@@ -56,3 +56,4 @@ psycopg2-binary>=2.9.0,<3.0.0
 # pytest>=8.0.0 # Testing
 # pytest-asyncio>=0.23.0
 # httpx  # Already installed — used for test client
+tzdata>=2024.1  # IANA zones for CLINIC_TIMEZONE on hosts without system tzdata

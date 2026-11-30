@@ -16,6 +16,7 @@ from app.models.call_log import CallLog, ConversionEvent  # noqa: F401
 from app.models.billing import Subscription, Invoice  # noqa: F401
 from app.models.clinic_staff import ClinicStaff  # noqa: F401
 from app.models.patient import Patient  # noqa: F401
+from app.models.message_delivery import MessageDelivery  # noqa: F401
 
 
 async def create_all():

@@ -274,7 +274,18 @@ async def get_integration_status(
     meta_ads_configured = bool(getattr(doctor, 'meta_ads_connected', False)) or bool(settings.META_APP_ID and settings.META_APP_SECRET)
     chatgpt_ads_configured = bool(settings.CHATGPT_ADS_API_KEY)
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
-    whatsapp_api_configured = bool(settings.WHATSAPP_API_TOKEN)
+    whatsapp_server_ready = bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
+
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import func
+    from app.models.message_delivery import MessageDelivery
+    whatsapp_problems = await db.scalar(
+        select(func.count()).select_from(MessageDelivery).where(
+            MessageDelivery.doctor_id == doctor.id,
+            MessageDelivery.status.in_(("failed", "rejected", "unknown")),
+            MessageDelivery.created_at >= datetime.now(timezone.utc) - timedelta(days=7),
+        )
+    ) or 0
 
     def _status(platform_key: str, credentials_ok: bool, doctor_oauth: bool = False) -> str:
         """Determine integration status: connected, active, pending, not_connected."""
@@ -295,8 +306,19 @@ async def get_integration_status(
             "detail": "Syncing appointments" if doctor.google_calendar_connected else "Connect to sync appointments",
         },
         "whatsapp": {
-            "status": "connected" if (doctor.whatsapp_number and doctor.whatsapp_verified) else ("pending" if doctor.whatsapp_number else "not_connected"),
-            "detail": f"{doctor.whatsapp_number}" if doctor.whatsapp_number else "No number configured",
+            "status": (
+                "not_connected" if not whatsapp_server_ready
+                else "connected" if (doctor.whatsapp_number and doctor.whatsapp_verified)
+                else ("pending" if doctor.whatsapp_number else "not_connected")
+            ),
+            "detail": (
+                "WhatsApp is not configured on the server (WHATSAPP_API_TOKEN / WHATSAPP_PHONE_NUMBER_ID)"
+                if not whatsapp_server_ready
+                else f"{doctor.whatsapp_number} — verified with Meta" if (doctor.whatsapp_number and doctor.whatsapp_verified)
+                else f"{doctor.whatsapp_number} — run Check connection" if doctor.whatsapp_number
+                else "No number configured"
+            ),
+            "delivery_problems_7d": whatsapp_problems,
             "number": doctor.whatsapp_number,
             "verified": doctor.whatsapp_verified if doctor.whatsapp_number else False,
         },

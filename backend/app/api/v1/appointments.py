@@ -346,7 +346,7 @@ async def send_feedback_request(
     if appointment.status != AppointmentStatus.ATTENDED:
         raise HTTPException(status_code=400, detail="Can only request feedback for attended appointments")
 
-    from app.services.whatsapp import whatsapp_service
+    from app.services.whatsapp import DeliveryContext, whatsapp_service
 
     try:
         result = await whatsapp_service.send_feedback_request(
@@ -354,10 +354,19 @@ async def send_feedback_request(
             doctor_name=doctor.full_name,
             treatment=appointment.treatment_done or appointment.treatment,
             clinic_name=doctor.clinic_name or "our clinic",
+            delivery=DeliveryContext(
+                db=db, doctor_id=doctor.id, purpose="feedback",
+                appointment_id=appointment.id, dedupe=True,
+            ),
         )
+        await db.commit()
         if not result or result.get("error") or not result.get("messages"):
-            raise HTTPException(status_code=502, detail="WhatsApp did not accept the feedback request")
-        return {"message": "Feedback request accepted by WhatsApp"}
+            detail = (result or {}).get("error") or "WhatsApp did not accept the feedback request"
+            action = (result or {}).get("action")
+            raise HTTPException(status_code=502, detail=f"{detail}. {action}" if action else detail)
+        if result.get("deduplicated"):
+            return {"message": "Feedback was already requested for this visit"}
+        return {"message": "Feedback request accepted by WhatsApp; delivery status will update"}
     except HTTPException:
         raise
     except Exception:
