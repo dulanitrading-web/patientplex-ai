@@ -392,3 +392,30 @@ async def test_failure_logs_contain_no_token_or_phone(db_session, monkeypatch, m
         await WhatsAppService().send_message("919000000123", "private synthetic body")
     text = caplog.text
     assert TOKEN not in text and "919000000123" not in text and "private synthetic body" not in text
+
+
+# ------------------------------------------------- webhook verification
+
+@pytest.mark.asyncio
+async def test_webhook_verification_echoes_challenge_and_rejects_empty_token(client, monkeypatch):
+    monkeypatch.setattr(settings, "WHATSAPP_VERIFY_TOKEN", "")
+    resp = await client.get("/api/v1/whatsapp/webhook", params={
+        "hub.mode": "subscribe", "hub.verify_token": "", "hub.challenge": "123"})
+    assert resp.status_code == 403
+
+    monkeypatch.setattr(settings, "WHATSAPP_VERIFY_TOKEN", "synthetic-verify")
+    resp = await client.get("/api/v1/whatsapp/webhook", params={
+        "hub.mode": "subscribe", "hub.verify_token": "synthetic-verify", "hub.challenge": "abc123"})
+    assert resp.status_code == 200 and resp.text == "abc123"
+
+    resp = await client.get("/api/v1/whatsapp/webhook", params={
+        "hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "abc123"})
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_unsigned_webhook_rejected_outside_development(client, monkeypatch):
+    monkeypatch.setattr(settings, "META_APP_SECRET", "")
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    resp = await client.post("/api/v1/whatsapp/webhook", json={"entry": []})
+    assert resp.status_code == 503

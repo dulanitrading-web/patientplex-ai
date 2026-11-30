@@ -9,6 +9,7 @@ from collections import OrderedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import and_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,9 +71,19 @@ async def verify_webhook(request: Request):
     token = params.get("hub.verify_token")
     challenge = params.get("hub.challenge")
 
-    if mode == "subscribe" and token == settings.WHATSAPP_VERIFY_TOKEN and challenge:
+    expected = settings.WHATSAPP_VERIFY_TOKEN
+    if (
+        mode == "subscribe"
+        and expected
+        and token
+        and hmac.compare_digest(token, expected)
+        and challenge
+    ):
         logger.info("Webhook verified")
-        return int(challenge)
+        # Meta expects the challenge echoed back as the plain response body.
+        return PlainTextResponse(challenge)
+    if not expected:
+        logger.error("WHATSAPP_VERIFY_TOKEN is not set — webhook verification refused")
 
     raise HTTPException(status_code=403, detail="Verification failed")
 
@@ -81,10 +92,11 @@ async def verify_meta_signature(request: Request) -> None:
     """Validate the X-Hub-Signature-256 header against META_APP_SECRET."""
     app_secret = settings.META_APP_SECRET
     if not app_secret:
-        env = os.environ.get("ENVIRONMENT", "development")
-        if env in ("production", "staging"):
-            logger.error("META_APP_SECRET is empty in production — rejecting webhook")
-            raise HTTPException(status_code=403, detail="Webhook verification not configured")
+        # Fail closed everywhere except explicit local development, so an
+        # unset ENVIRONMENT cannot silently disable signature checks.
+        if settings.ENVIRONMENT != "development":
+            logger.error("META_APP_SECRET is not set — rejecting unsigned WhatsApp webhook")
+            raise HTTPException(status_code=503, detail="Webhook verification not configured")
         logger.warning(
             "META_APP_SECRET is empty — skipping signature verification (dev mode only)"
         )
