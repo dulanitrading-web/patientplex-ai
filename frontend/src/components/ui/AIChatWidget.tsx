@@ -14,6 +14,7 @@ interface Message {
   content: string;
   timestamp: Date;
   data?: Record<string, unknown>;
+  source?: "ai" | "template";
 }
 
 interface Suggestion {
@@ -133,6 +134,7 @@ export default function AIChatWidget() {
         content: data.reply || "Sorry, I couldn't process that. Please try again.",
         timestamp: new Date(),
         data: data.data,
+        source: data.source === "ai" ? "ai" : "template",
       };
       setMessages((prev) => [...prev, aiMsg]);
     } catch {
@@ -220,6 +222,11 @@ export default function AIChatWidget() {
                   }`}
                 >
                   {msg.role === "assistant" ? formatContent(msg.content) : msg.content}
+                  {msg.role === "assistant" && msg.source === "template" && (
+                    <div className="mt-1.5 text-[11px] text-amber-700">
+                      Template answer — not AI-generated
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
