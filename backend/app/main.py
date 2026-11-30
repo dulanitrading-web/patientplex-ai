@@ -185,16 +185,22 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # --- CORS ---
+_cors_origins = [
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "https://patientplex.ai",
+    "https://www.patientplex.ai",
+    "https://app.patientplex.ai",
+    "https://patientplex-ai.vercel.app",
+]
+# Always allow the configured frontend origin (e.g. a non-default local port).
+_frontend_origin = (settings.FRONTEND_BASE_URL or "").rstrip("/")
+if _frontend_origin and _frontend_origin not in _cors_origins:
+    _cors_origins.append(_frontend_origin)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "https://patientplex.ai",
-        "https://www.patientplex.ai",
-        "https://app.patientplex.ai",
-        "https://patientplex-ai.vercel.app",
-    ],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
