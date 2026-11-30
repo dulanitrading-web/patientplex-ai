@@ -17,6 +17,7 @@ LAST_30_DAYS / last_30d presets, and money is recorded in the account currency.
 
 from __future__ import annotations
 
+import uuid
 import json
 import logging
 from datetime import date, datetime, timedelta, timezone
@@ -402,12 +403,25 @@ def is_connected_locally(doctor: Doctor, platform: str) -> bool:
 
 
 async def get_sync_state(db: AsyncSession, doctor_id, platform: str, create: bool = False) -> AdPlatformSync | None:
-    row = (await db.execute(
-        select(AdPlatformSync).where(AdPlatformSync.doctor_id == doctor_id, AdPlatformSync.platform == platform)
-    )).scalar_one_or_none()
+    query = select(AdPlatformSync).where(
+        AdPlatformSync.doctor_id == doctor_id, AdPlatformSync.platform == platform
+    )
+    row = (await db.execute(query)).scalar_one_or_none()
     if row is None and create:
-        row = AdPlatformSync(doctor_id=doctor_id, platform=platform)
-        db.add(row)
+        # Concurrent requests (double clicks, import + re-sync, the scheduler)
+        # can all reach this point; create the row atomically and re-read it
+        # instead of failing on uq_ad_platform_syncs_doctor_platform.
+        dialect = db.get_bind().dialect.name
+        if dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+        await db.execute(
+            dialect_insert(AdPlatformSync)
+            .values(id=uuid.uuid4(), doctor_id=doctor_id, platform=platform)
+            .on_conflict_do_nothing(index_elements=["doctor_id", "platform"])
+        )
+        row = (await db.execute(query)).scalar_one()
     return row
 
 

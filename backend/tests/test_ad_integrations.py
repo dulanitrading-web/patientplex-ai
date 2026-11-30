@@ -540,3 +540,45 @@ async def test_list_and_overview_expose_real_sync_time_and_error_category(client
     assert all(c["last_synced_at"] for c in listing["campaigns"])  # previous real sync time kept
     live = (await client.get(f"{API}/campaigns/overview/live", headers=headers)).json()
     assert live["sync_status"]["GOOGLE"]["last_error_category"] == "upstream"
+
+
+@pytest.mark.asyncio
+async def test_sync_state_creation_survives_concurrent_insert(db_session):
+    """Another request created the row between our lookup and our insert."""
+    from sqlalchemy import func, select as sa_select
+    from app.models.campaign import AdPlatformSync
+    from app.services import ad_sync
+
+    doctor = Doctor(id=uuid.uuid4(), email=f"race-{uuid.uuid4().hex[:6]}@patientplex.ai",
+                    full_name="Race Doc", phone="+910000000009", password_hash="x")
+    db_session.add(doctor)
+    await db_session.commit()
+
+    # The competing request wins first.
+    db_session.add(AdPlatformSync(doctor_id=doctor.id, platform="META"))
+    await db_session.commit()
+
+    real_execute = db_session.execute
+    calls = {"n": 0}
+
+    class _Empty:
+        def scalar_one_or_none(self):
+            return None
+
+    async def racing_execute(stmt, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _Empty()  # our lookup ran before the other insert committed
+        return await real_execute(stmt, *args, **kwargs)
+
+    db_session.execute = racing_execute
+    try:
+        row = await ad_sync.get_sync_state(db_session, doctor.id, "META", create=True)
+    finally:
+        db_session.execute = real_execute
+    await db_session.commit()
+    assert row.platform == "META"
+    count = await db_session.scalar(
+        sa_select(func.count()).select_from(AdPlatformSync).where(AdPlatformSync.doctor_id == doctor.id)
+    )
+    assert count == 1
