@@ -655,3 +655,22 @@ export async function getSeedStatus() {
 }
 
 export { ApiError, fetchWithAuth };
+
+export interface WhatsAppDelivery {
+  id: string;
+  purpose: string;
+  status: string;
+  error_category: string | null;
+  error_code: number | null;
+  error_detail: string | null;
+  recipient_last4: string | null;
+  appointment: { id: string; patient_name: string; patient_phone: string; date: string | null; time: string | null } | null;
+  conversation_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export async function getWhatsAppDeliveries(problemsOnly = true): Promise<{ deliveries: WhatsAppDelivery[]; count: number }> {
+  const res = await fetchWithAuth(`/whatsapp/deliveries?problems_only=${problemsOnly}&limit=50`);
+  return res.json();
+}

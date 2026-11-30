@@ -77,6 +77,7 @@ interface IntegrationInfo {
   credentials_configured?: boolean;
   number?: string;
   verified?: boolean;
+  delivery_problems_7d?: number;
 }
 
 export default function SettingsPage() {
@@ -86,6 +87,8 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [importingCampaigns, setImportingCampaigns] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
+  const [waCheck, setWaCheck] = useState<WhatsAppCheck | null>(null);
+  const [waChecking, setWaChecking] = useState(false);
   const [provisioningExotel, setProvisioningExotel] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -367,20 +370,36 @@ export default function SettingsPage() {
             status={mapIntegrationStatus(integrations?.whatsapp?.status)}
             detail={integrations?.whatsapp?.detail || "No number configured"}
             onConnect={async () => {
+              setWaChecking(true);
               try {
                 const result = await verifyWhatsApp();
-                // Ensure text is always a string (backend may return object for error details)
-                const rawText = result.message || result.detail || "Verification sent!";
-                const text = typeof rawText === "string" ? rawText : JSON.stringify(rawText);
-                setStatusMessage({ text, type: result.status === "verified" ? "success" : "error" });
-                if (result.status === "verified") await refreshIntegrationStatus();
+                if (typeof result?.detail === "string" && !result.status) {
+                  setWaCheck(null);
+                  setStatusMessage({ text: result.detail, type: "error" });
+                } else {
+                  setWaCheck(result as WhatsAppCheck);
+                }
               } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : "WhatsApp verification failed";
+                setWaCheck(null);
+                const msg = err instanceof Error ? err.message : "WhatsApp check failed";
                 setStatusMessage({ text: msg, type: "error" });
+              } finally {
+                setWaChecking(false);
+                await refreshIntegrationStatus();
               }
             }}
-            connectLabel="Verify"
+            connectLabel={waChecking ? "Checking…" : "Check connection"}
           />
+          {waCheck && <WhatsAppCheckPanel check={waCheck} />}
+          {Number(integrations?.whatsapp?.delivery_problems_7d || 0) > 0 && (
+            <div className="flex items-start gap-2 ml-7 -mt-1 mb-2">
+              <AlertTriangle className="w-3 h-3 text-amber-500 flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-700">
+                {integrations?.whatsapp?.delivery_problems_7d} patient message(s) failed or were not accepted in the last 7 days.{" "}
+                <a href="/dashboard/conversations#delivery-problems" className="underline">Review and follow up</a>
+              </p>
+            </div>
+          )}
           <IntegrationRow
             icon={<BarChart3 className="w-4 h-4" />}
             name="Google Ads"
@@ -675,4 +694,42 @@ function formatPlanName(plan: string): string {
 
 function formatStatus(status: string): string {
   return status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+
+interface WhatsAppCheck {
+  ok: boolean;
+  status?: string;
+  category?: string;
+  message?: string;
+  action?: string | null;
+  checks?: { name: string; ok: boolean | null; detail: string }[];
+  warning_details?: { category: string; message: string; action: string }[];
+}
+
+function WhatsAppCheckPanel({ check }: { check: WhatsAppCheck }) {
+  return (
+    <div
+      role="status"
+      className={`ml-7 mb-3 rounded-lg border p-3 text-xs ${check.ok ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"}`}
+    >
+      <p className={`font-semibold ${check.ok ? "text-emerald-800" : "text-red-800"}`}>
+        {check.ok ? "Meta confirmed your WhatsApp setup" : check.message || "WhatsApp check failed"}
+      </p>
+      {!check.ok && check.action && <p className="mt-1 text-red-700"><strong>How to fix:</strong> {check.action}</p>}
+      {check.checks && check.checks.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {check.checks.map((c) => (
+            <li key={c.name} className="flex gap-2 text-slate-700">
+              <span aria-hidden>{c.ok === true ? "✓" : c.ok === false ? "✗" : "–"}</span>
+              <span><span className="font-medium">{c.name.replace(/_/g, " ")}:</span> {c.detail}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {check.warning_details?.map((w) => (
+        <p key={w.category} className="mt-2 text-amber-800"><strong>Warning:</strong> {w.message}. {w.action}</p>
+      ))}
+    </div>
+  );
 }
