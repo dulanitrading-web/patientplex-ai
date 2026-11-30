@@ -19,6 +19,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.call_log import ConversionEvent, ConversionStage
+from app.services.reporting_period import reporting_period
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +91,7 @@ class ConversionTracker:
         Returns count at each stage, conversion rates between stages,
         and cost-per-stage if spend data is available.
         """
-        from datetime import timedelta
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        period = reporting_period(days)
 
         query = select(
             ConversionEvent.stage,
@@ -100,7 +100,8 @@ class ConversionTracker:
         ).where(
             and_(
                 ConversionEvent.doctor_id == doctor_id,
-                ConversionEvent.timestamp >= since,
+                ConversionEvent.timestamp >= period.start_utc,
+                ConversionEvent.timestamp < period.end_utc,
             )
         ).group_by(ConversionEvent.stage)
 
@@ -134,7 +135,7 @@ class ConversionTracker:
             })
 
         return {
-            "period_days": days,
+            **period.as_dict(),
             "funnel": funnel,
             "total_stages_tracked": sum(d["count"] for d in stage_data.values()),
             "source_channel": source_channel or "all",
@@ -146,8 +147,7 @@ class ConversionTracker:
         Shows which channel (Google Ads, Meta, organic, calls) drives
         the most booked patients.
         """
-        from datetime import timedelta
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        period = reporting_period(days)
 
         result = await self.db.execute(
             select(
@@ -157,7 +157,8 @@ class ConversionTracker:
             ).where(
                 and_(
                     ConversionEvent.doctor_id == doctor_id,
-                    ConversionEvent.timestamp >= since,
+                    ConversionEvent.timestamp >= period.start_utc,
+                    ConversionEvent.timestamp < period.end_utc,
                 )
             ).group_by(ConversionEvent.source_channel, ConversionEvent.stage)
         )
@@ -171,7 +172,9 @@ class ConversionTracker:
             channels[channel][stage.value] = count
 
         return {
-            "period_days": days,
+            **period.as_dict(),
+            # Attribution is the source_channel recorded on each tracked event.
+            "source": "conversion_events",
             "by_channel": channels,
             "channels_active": list(channels.keys()),
         }

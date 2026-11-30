@@ -32,6 +32,9 @@ interface Campaign {
   created_at: string;
   keywords?: string[];
   negative_keywords?: string[];
+  // Detail endpoint only
+  last_synced_at?: string | null;
+  error_message?: string | null;
 }
 
 interface HealthIssue { severity: string; issue: string; action: string }
@@ -67,6 +70,8 @@ export default function CampaignsPage() {
   const [fetchState, setFetchState] = useState<"idle" | "loaded" | "error" | "disabled">("idle");
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
+  // The list endpoint has no sync time; never present the page-load time as a sync time.
+  const [lastSyncKnown, setLastSyncKnown] = useState(false);
 
   const loadCampaigns = useCallback(async () => {
     try {
@@ -74,6 +79,7 @@ export default function CampaignsPage() {
       setCampaigns(data.campaigns || []);
       setFetchState("loaded");
       setFetchError(null);
+      setLastSyncKnown(Boolean(data.last_sync));
       setLastSync(data.last_sync || new Date().toISOString());
     } catch (err: any) {
       // Distinguish disabled (ADS_ENABLED=false → 404) from actual failures.
@@ -375,7 +381,10 @@ export default function CampaignsPage() {
       {/* ── Last Sync indicator ── */}
       {lastSync && fetchState === "loaded" && (
         <div className="text-xs text-slate-400">
-          Last synced: {new Date(lastSync).toLocaleString("en-IN")}
+          Impressions, clicks, spend and conversions are all-time totals reported by each ad platform.{" "}
+          {lastSyncKnown
+            ? `Last synced: ${new Date(lastSync).toLocaleString("en-IN")}`
+            : `Loaded ${new Date(lastSync).toLocaleString("en-IN")} · open a campaign to see when it last synced`}
         </div>
       )}
 
@@ -572,20 +581,39 @@ export default function CampaignsPage() {
                       </div>
                     )}
 
-                    {/* Quick Metrics */}
+                    {/* Sync status (from campaign detail) */}
+                    {detail && (
+                      detail.error_message ? (
+                        <div className="flex items-start gap-2 p-2.5 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700">
+                          <AlertCircle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+                          <span>
+                            Last sync failed: {detail.error_message}
+                            {detail.last_synced_at ? ` · figures are as of ${new Date(detail.last_synced_at).toLocaleString("en-IN")}` : ""}
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500">
+                          {detail.last_synced_at
+                            ? `Figures as of ${new Date(detail.last_synced_at).toLocaleString("en-IN")} (last ad-platform sync)`
+                            : "Not synced from the ad platform yet — figures may be empty."}
+                        </p>
+                      )
+                    )}
+
+                    {/* Quick Metrics — all reported by the ad platform */}
                     {c.conversions > 0 && c.spend > 0 && (
                       <div className="grid grid-cols-3 gap-3">
                         <div className="bg-white rounded-lg p-2.5 border border-slate-200 text-center">
-                          <div className="text-xs text-slate-500">Cost/Lead</div>
+                          <div className="text-xs text-slate-500">Cost / ad conversion</div>
                           <div className="font-bold text-sm text-slate-900">₹{fmt(Math.round(c.spend / c.conversions))}</div>
                         </div>
                         <div className="bg-white rounded-lg p-2.5 border border-slate-200 text-center">
-                          <div className="text-xs text-slate-500">Conversions</div>
+                          <div className="text-xs text-slate-500">Ad-platform conversions</div>
                           <div className="font-bold text-sm text-emerald-600">{c.conversions}</div>
                         </div>
                         <div className="bg-white rounded-lg p-2.5 border border-slate-200 text-center">
                           <div className="text-xs text-slate-500">Avg CPC</div>
-                          <div className="font-bold text-sm text-slate-900">₹{c.cpc > 0 ? c.cpc.toFixed(0) : "—"}</div>
+                          <div className="font-bold text-sm text-slate-900">{c.cpc > 0 ? `₹${c.cpc.toFixed(0)}` : "—"}</div>
                         </div>
                       </div>
                     )}

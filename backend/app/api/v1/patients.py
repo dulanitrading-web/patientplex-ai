@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
 from app.db.session import get_db
-from app.models.conversation import Appointment
+from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
 from app.models.patient import Patient
 
@@ -95,35 +95,66 @@ async def patient_stats(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Summary patient statistics."""
-    result = await db.execute(
-        select(Patient).where(Patient.doctor_id == doctor.id)
-    )
-    patients = result.scalars().all()
+    """Lifetime patient statistics for this clinic.
+
+    Visits and revenue are derived from appointment rows (attended visits and
+    their recorded revenue_amount), matched to patients by phone. The
+    patients.total_visits/total_revenue columns are not maintained by any
+    workflow, so they are not used.
+    """
+    patients = (await db.execute(
+        select(Patient.name, Patient.phone, Patient.source).where(Patient.doctor_id == doctor.id)
+    )).all()
+
+    attended = (await db.execute(
+        select(Appointment.patient_phone, Appointment.revenue_amount).where(
+            and_(
+                Appointment.doctor_id == doctor.id,
+                Appointment.status == AppointmentStatus.ATTENDED,
+            )
+        )
+    )).all()
+
+    visits_by_phone: dict[str, int] = {}
+    revenue_by_phone: dict[str, float] = {}
+    revenue_recorded_count = 0
+    for phone, revenue in attended:
+        visits_by_phone[phone] = visits_by_phone.get(phone, 0) + 1
+        if revenue is not None:
+            revenue_by_phone[phone] = revenue_by_phone.get(phone, 0.0) + revenue
+            revenue_recorded_count += 1
 
     total = len(patients)
-    total_revenue = sum(p.total_revenue for p in patients)
-    avg_visits = sum(p.total_visits for p in patients) / max(total, 1)
-    avg_revenue = total_revenue / max(total, 1)
+    total_revenue = round(sum(revenue_by_phone.values()), 2)
+    total_visits = len(attended)
 
-    # Source breakdown
     by_source: dict[str, int] = {}
     for p in patients:
         by_source[p.source] = by_source.get(p.source, 0) + 1
 
-    # Top patients by revenue
-    top_by_revenue = sorted(patients, key=lambda p: p.total_revenue, reverse=True)[:5]
+    ranked = sorted(patients, key=lambda p: revenue_by_phone.get(p.phone, 0.0), reverse=True)
+    top_patients = [
+        {
+            "name": p.name,
+            "revenue": round(revenue_by_phone.get(p.phone, 0.0), 2),
+            "visits": visits_by_phone.get(p.phone, 0),
+        }
+        for p in ranked[:5]
+        if revenue_by_phone.get(p.phone, 0.0) > 0
+    ]
 
     return {
+        "scope": "lifetime",
         "total_patients": total,
+        "attended_visits": total_visits,
         "total_revenue": total_revenue,
-        "avg_visits_per_patient": round(avg_visits, 1),
-        "avg_revenue_per_patient": round(avg_revenue),
+        "revenue_source": "appointments.revenue_amount",
+        "revenue_recorded_count": revenue_recorded_count,
+        "attended_without_revenue": total_visits - revenue_recorded_count,
+        "avg_visits_per_patient": round(total_visits / total, 1) if total else None,
+        "avg_revenue_per_patient": round(total_revenue / total) if total else None,
         "by_source": by_source,
-        "top_patients": [
-            {"name": p.name, "revenue": p.total_revenue, "visits": p.total_visits}
-            for p in top_by_revenue
-        ],
+        "top_patients": top_patients,
     }
 
 

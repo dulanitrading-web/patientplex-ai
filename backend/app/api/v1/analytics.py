@@ -11,6 +11,7 @@ from app.api.v1.auth import get_current_doctor
 from app.db.session import get_db
 from app.models.doctor import Doctor
 from app.services.analytics_service import AnalyticsService
+from app.services.reporting_period import local_date, reporting_period
 
 logger = logging.getLogger(__name__)
 
@@ -43,145 +44,146 @@ async def dashboard_summary(
     return await service.get_dashboard_summary(doctor.id, effective_days)
 
 
+LEAD_PERIOD_DAYS = {"today": 1, "7d": 7, "14d": 14, "30d": 30, "90d": 90}
+TREND_PERIOD_DAYS = {"7d": 7, "14d": 14, "30d": 30, "90d": 90}
+
+
+def _daily_series(period, counts: dict) -> list[dict]:
+    """One entry per clinic-local day of the period, zero-filled."""
+    out = []
+    d = period.start_date
+    while d <= period.end_date:
+        out.append({"date": d.isoformat(), "value": counts.get(d, 0)})
+        d += timedelta(days=1)
+    return out
+
+
 @router.get("/lead-stats")
 async def lead_stats(
     period: str = Query("30d", description="Period: today, 7d, 14d, 30d, 90d"),
     db: AsyncSession = Depends(get_db),
     doctor: Doctor = Depends(get_current_doctor),
 ):
-    """Lead statistics with daily trend for sparkline charts.
+    """CRM leads (patients recorded in PatientPlex) with a daily trend.
 
-    Returns total leads, leads by source, and a daily breakdown
-    for rendering sparkline/trend charts on the dashboard.
-    Auto-synced — no manual fetch needed.
+    Periods are clinic-timezone calendar days ("today" starts at the clinic's
+    local midnight). The source breakdown is the source recorded on each
+    patient row; nothing is inferred.
     """
     from app.models.patient import Patient
 
-    now = datetime.now(timezone.utc)
-    period_days = {"today": 1, "7d": 7, "14d": 14, "30d": 30, "90d": 90}.get(period, 30)
-    since = now - timedelta(days=period_days)
-    prev_since = since - timedelta(days=period_days)
+    window = reporting_period(LEAD_PERIOD_DAYS.get(period, 30))
+    prev = window.previous()
 
-    # Current period leads
-    current_q = select(func.count(Patient.id)).where(
-        and_(Patient.doctor_id == doctor.id, Patient.created_at >= since)
-    )
-    current_result = await db.execute(current_q)
-    current_total = current_result.scalar() or 0
-
-    # Previous period leads
-    prev_q = select(func.count(Patient.id)).where(
-        and_(
-            Patient.doctor_id == doctor.id,
-            Patient.created_at >= prev_since,
-            Patient.created_at < since,
+    rows = (await db.execute(
+        select(Patient.created_at, Patient.source).where(
+            and_(
+                Patient.doctor_id == doctor.id,
+                Patient.created_at >= window.start_utc,
+                Patient.created_at < window.end_utc,
+            )
         )
-    )
-    prev_result = await db.execute(prev_q)
-    prev_total = prev_result.scalar() or 0
+    )).all()
 
-    # Daily breakdown for sparkline
-    daily_q = select(
-        func.date(Patient.created_at).label("day"),
-        func.count(Patient.id).label("count"),
-    ).where(
-        and_(Patient.doctor_id == doctor.id, Patient.created_at >= since)
-    ).group_by(func.date(Patient.created_at)).order_by(func.date(Patient.created_at))
-    daily_result = await db.execute(daily_q)
-    daily_rows = daily_result.all()
+    prev_total = (await db.execute(
+        select(func.count(Patient.id)).where(
+            and_(
+                Patient.doctor_id == doctor.id,
+                Patient.created_at >= prev.start_utc,
+                Patient.created_at < prev.end_utc,
+            )
+        )
+    )).scalar() or 0
 
-    # By source
-    source_q = select(
-        Patient.source,
-        func.count(Patient.id).label("count"),
-    ).where(
-        and_(Patient.doctor_id == doctor.id, Patient.created_at >= since)
-    ).group_by(Patient.source)
-    source_result = await db.execute(source_q)
-    by_source = {row.source or "unknown": row.count for row in source_result.all()}
+    per_day: dict = {}
+    by_source: dict[str, int] = {}
+    for created_at, source in rows:
+        day = local_date(created_at)
+        per_day[day] = per_day.get(day, 0) + 1
+        key = source or "unknown"
+        by_source[key] = by_source.get(key, 0) + 1
 
+    current_total = len(rows)
     pct_change = None
     if prev_total > 0:
         pct_change = round((current_total - prev_total) / prev_total * 100, 1)
 
     return {
         "period": period,
+        **window.as_dict(),
+        "metric": "crm_leads",
+        "source": "patients",
         "total_leads": current_total,
         "previous_period_leads": prev_total,
         "change_pct": pct_change,
         "by_source": by_source,
-        "daily_trend": [{"date": str(r.day), "count": r.count} for r in daily_rows],
-        "auto_synced": True,
-        "last_updated": now.isoformat(),
+        "daily_trend": [
+            {"date": p["date"], "count": p["value"]} for p in _daily_series(window, per_day)
+        ],
+        "last_updated": datetime.now(timezone.utc).isoformat(),
     }
 
 
 @router.get("/trend")
 async def metric_trend(
-    metric: str = Query("leads", description="Metric: leads, spend, clicks, impressions, bookings, revenue"),
+    metric: str = Query("leads", description="Metric: leads, bookings, revenue (spend, clicks, impressions are unavailable)"),
     period: str = Query("30d", description="Period: 7d, 14d, 30d, 90d"),
     db: AsyncSession = Depends(get_db),
     doctor: Doctor = Depends(get_current_doctor),
 ):
-    """Daily trend data for any metric — powers sparkline charts.
+    """Daily trend for a PatientPlex-recorded metric (clinic-local days).
 
-    Returns an array of {date, value} pairs for the requested metric
-    over the given period. Used for dashboard sparklines and charts.
+    Ad-platform counters are cumulative per campaign with no daily history,
+    so a spend/clicks/impressions trend is reported as unavailable instead of
+    bucketing lifetime totals by the campaign's last-update date.
     """
     from app.models.patient import Patient
-    from app.models.campaign import Campaign
-    from app.models.conversation import Appointment
+    from app.models.conversation import Appointment, AppointmentStatus
 
-    now = datetime.now(timezone.utc)
-    period_days = {"7d": 7, "14d": 14, "30d": 30, "90d": 90}.get(period, 30)
-    since = now - timedelta(days=period_days)
+    window = reporting_period(TREND_PERIOD_DAYS.get(period, 30))
+    base = {"metric": metric, "period": period, **window.as_dict()}
 
+    if metric in ("spend", "clicks", "impressions"):
+        return {
+            **base,
+            "available": False,
+            "reason": "Ad-platform counters are lifetime totals per campaign; no daily history is stored.",
+            "data": [],
+        }
+
+    counts: dict = {}
     if metric == "leads":
-        q = select(
-            func.date(Patient.created_at).label("day"),
-            func.count(Patient.id).label("value"),
-        ).where(
-            and_(Patient.doctor_id == doctor.id, Patient.created_at >= since)
-        ).group_by(func.date(Patient.created_at)).order_by(func.date(Patient.created_at))
-    elif metric == "bookings":
-        q = select(
-            func.date(Appointment.created_at).label("day"),
-            func.count(Appointment.id).label("value"),
-        ).where(
-            and_(Appointment.doctor_id == doctor.id, Appointment.created_at >= since)
-        ).group_by(func.date(Appointment.created_at)).order_by(func.date(Appointment.created_at))
-    elif metric in ("spend", "clicks", "impressions"):
-        col = getattr(Campaign, metric)
-        q = select(
-            func.date(Campaign.updated_at).label("day"),
-            func.coalesce(func.sum(col), 0).label("value"),
-        ).where(
-            and_(Campaign.doctor_id == doctor.id, Campaign.updated_at >= since)
-        ).group_by(func.date(Campaign.updated_at)).order_by(func.date(Campaign.updated_at))
-    elif metric == "revenue":
-        from app.models.call_log import ConversionEvent, ConversionStage
-        q = select(
-            func.date(ConversionEvent.timestamp).label("day"),
-            func.coalesce(func.sum(ConversionEvent.revenue_inr), 0).label("value"),
-        ).where(
-            and_(
-                ConversionEvent.doctor_id == doctor.id,
-                ConversionEvent.stage == ConversionStage.TREATMENT_ACCEPTED,
-                ConversionEvent.timestamp >= since,
+        rows = (await db.execute(
+            select(Patient.created_at).where(
+                and_(
+                    Patient.doctor_id == doctor.id,
+                    Patient.created_at >= window.start_utc,
+                    Patient.created_at < window.end_utc,
+                )
             )
-        ).group_by(func.date(ConversionEvent.timestamp)).order_by(func.date(ConversionEvent.timestamp))
+        )).scalars().all()
+        for ts in rows:
+            day = local_date(ts)
+            counts[day] = counts.get(day, 0) + 1
+    elif metric in ("bookings", "revenue"):
+        rows = (await db.execute(
+            select(Appointment.appointment_date, Appointment.status, Appointment.revenue_amount).where(
+                and_(
+                    Appointment.doctor_id == doctor.id,
+                    Appointment.appointment_date >= window.start_date,
+                    Appointment.appointment_date <= window.end_date,
+                )
+            )
+        )).all()
+        for day, status, revenue in rows:
+            if metric == "bookings":
+                counts[day] = counts.get(day, 0) + 1
+            elif status == AppointmentStatus.ATTENDED and revenue is not None:
+                counts[day] = counts.get(day, 0) + float(revenue)
     else:
-        return {"error": f"Unknown metric: {metric}", "valid": ["leads", "spend", "clicks", "impressions", "bookings", "revenue"]}
+        return {"error": f"Unknown metric: {metric}", "valid": ["leads", "bookings", "revenue"]}
 
-    result = await db.execute(q)
-    rows = result.all()
-
-    return {
-        "metric": metric,
-        "period": period,
-        "data": [{"date": str(r.day), "value": float(r.value)} for r in rows],
-        "auto_synced": True,
-    }
+    return {**base, "available": True, "data": _daily_series(window, counts)}
 
 
 @router.get("/channels")

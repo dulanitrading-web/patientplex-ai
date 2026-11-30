@@ -31,6 +31,7 @@ from app.models.call_log import CallDirection, CallLog, CallStatus
 from app.models.doctor import Doctor
 from app.services.call_handler import CallHandler, TwilioVoiceHandler, ExotelVoiceHandler
 from app.services.call_tracking import call_tracking_service
+from app.services.reporting_period import reporting_period
 
 logger = logging.getLogger(__name__)
 
@@ -423,36 +424,47 @@ async def list_call_logs(
     }
 
 
+# A call that never reached a person. When a WhatsApp follow-up is sent for a
+# missed call its status becomes WHATSAPP_TRIGGERED, so it must still count.
+MISSED_STATUSES = (CallStatus.MISSED, CallStatus.BUSY, CallStatus.VOICEMAIL, CallStatus.WHATSAPP_TRIGGERED)
+
+
 @router.get("/stats")
 async def call_stats(
-    days: int = Query(30, ge=7, le=365),
+    days: int = Query(30, ge=1, le=365),
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Call statistics — total, answered, missed, recovered via WhatsApp."""
-    from datetime import timedelta
-    since = func.now() - timedelta(days=days)
+    """Call statistics for the last ``days`` clinic-local days (today included)."""
+    period = reporting_period(days)
 
     result = await db.execute(
-        select(CallLog).where(
-            and_(CallLog.doctor_id == doctor.id, CallLog.created_at >= since)
+        select(CallLog.status, CallLog.whatsapp_followup_sent).where(
+            and_(
+                CallLog.doctor_id == doctor.id,
+                CallLog.created_at >= period.start_utc,
+                CallLog.created_at < period.end_utc,
+            )
         )
     )
-    logs = result.scalars().all()
+    logs = result.all()
 
     total = len(logs)
-    answered = sum(1 for cl in logs if cl.status == CallStatus.ANSWERED)
-    missed = sum(1 for cl in logs if cl.status in (CallStatus.MISSED, CallStatus.BUSY))
-    recovered = sum(1 for cl in logs if cl.whatsapp_followup_sent)
+    answered = sum(1 for status, _ in logs if status == CallStatus.ANSWERED)
+    missed = sum(1 for status, _ in logs if status in MISSED_STATUSES)
+    followed_up = sum(1 for status, sent in logs if sent and status in MISSED_STATUSES)
 
     return {
-        "period_days": days,
+        **period.as_dict(),
         "total_calls": total,
         "answered": answered,
         "missed": missed,
-        "recovered_via_whatsapp": recovered,
-        "recovery_rate": round(recovered / missed * 100, 1) if missed > 0 else 0,
-        "answer_rate": round(answered / total * 100, 1) if total > 0 else 0,
+        # A follow-up message was sent; this is not proof the patient booked.
+        "whatsapp_followup_sent": followed_up,
+        "recovered_via_whatsapp": followed_up,
+        "followup_rate": round(followed_up / missed * 100, 1) if missed > 0 else None,
+        "recovery_rate": round(followed_up / missed * 100, 1) if missed > 0 else None,
+        "answer_rate": round(answered / total * 100, 1) if total > 0 else None,
     }
 
 
