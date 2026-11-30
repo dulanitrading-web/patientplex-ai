@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -79,6 +79,63 @@ def _verify_oauth_state(state: str, expected_provider: str) -> str:
     return data["d"]
 
 
+def _require_ads_enabled() -> None:
+    if not settings.ADS_ENABLED:
+        raise HTTPException(
+            status_code=403,
+            detail="Ad integrations are disabled on this server (ADS_ENABLED=false)",
+        )
+
+
+async def _mark_oauth_result(db: AsyncSession, doctor_id, platform: str,
+                             category: str | None = None, detail: str | None = None) -> None:
+    """Record the outcome of an OAuth (re)connect on the clinic's sync state.
+
+    A successful callback has just made real read-only provider calls (account
+    listing), so it clears any previous error such as expired credentials.
+    """
+    from datetime import datetime, timezone
+    from app.services.ad_sync import get_sync_state
+
+    state = await get_sync_state(db, doctor_id, platform, create=True)
+    now = datetime.now(timezone.utc)
+    state.last_check_at = now
+    state.last_check_ok = category is None
+    state.last_error_category = category
+    state.last_error_detail = detail
+    state.last_error_at = now if category else None
+
+
+def _sync_response(result: dict, platform_label: str):
+    """Map an ad_sync result to an HTTP response. Failures are never 200."""
+    from app.services import ad_sync
+
+    if result.get("ok"):
+        created = result.get("created", 0)
+        updated = result.get("updated", 0)
+        if result.get("campaign_count") == 0:
+            message = f"{platform_label} sync succeeded: the account has no campaigns"
+        else:
+            message = f"{platform_label} sync succeeded: {created} new, {updated} updated campaigns"
+        return {**result, "status": "success", "message": message, "imported": created}
+    category = result.get("category")
+    status_code = {
+        ad_sync.AUTH_EXPIRED: 409,
+        ad_sync.PERMISSION: 409,
+        ad_sync.ACCOUNT_SELECTION: 409,
+        ad_sync.NOT_CONFIGURED: 503,
+        ad_sync.RATE_LIMITED: 503,
+        ad_sync.UPSTREAM: 502,
+    }.get(category, 409)
+    message = result.get("message") or result.get("detail") or f"{platform_label} sync failed"
+    if result.get("action"):
+        message = f"{message}. {result['action']}"
+    return JSONResponse(
+        status_code=status_code,
+        content={**result, "state": result.get("status"), "status": "error", "detail": message},
+    )
+
+
 async def _get_access_token_from_refresh(refresh_token: str) -> str | None:
     """Exchange a Google OAuth refresh_token for a fresh access_token."""
     import httpx
@@ -110,6 +167,7 @@ async def google_ads_connect(
     doctor: Doctor = Depends(get_current_doctor),
 ):
     """Start Google Ads OAuth flow. Returns the consent URL."""
+    _require_ads_enabled()
     if not settings.GOOGLE_CLIENT_ID or settings.GOOGLE_CLIENT_ID.startswith("YOUR_"):
         raise HTTPException(
             status_code=400,
@@ -143,9 +201,9 @@ async def google_ads_callback(
     try:
         tokens = await exchange_google_ads_code(code, redirect_uri)
     except Exception as exc:
-        logger.error("Google Ads token exchange failed: %s", exc)
+        logger.error("Google Ads token exchange failed: %s", type(exc).__name__)
         return RedirectResponse(
-            url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error"
+            url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error&reason=token_exchange"
         )
 
     # Store the refresh token (encrypted at rest)
@@ -159,23 +217,27 @@ async def google_ads_callback(
     refresh_token = tokens.get("refresh_token")
     access_token = tokens.get("access_token")
     if not refresh_token or not access_token:
-        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error")
+        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error&reason=no_refresh_token")
 
     from app.services.google_ads_oauth import get_google_ads_customer_ids
     try:
         customers = await get_google_ads_customer_ids(access_token)
     except Exception:
         logger.warning("Could not verify accessible Google Ads customer accounts", exc_info=True)
-        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error")
+        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error&reason=upstream")
 
     customer_ids = [customer["customer_id"] for customer in customers]
     existing_customer = (doctor.google_ads_customer_id or "").replace("-", "").strip()
-    if not customer_ids or (existing_customer and existing_customer not in customer_ids):
-        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error")
+    if not customer_ids:
+        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error&reason=no_accounts")
+    if existing_customer and existing_customer not in customer_ids:
+        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?google_ads=error&reason=account_not_accessible")
 
+    # Replaces any expired/revoked token and clears the previous error state.
     doctor.google_ads_customer_id = existing_customer or customer_ids[0]
     doctor.google_ads_refresh_token = encrypt_value(refresh_token)
     doctor.google_ads_connected = True
+    await _mark_oauth_result(db, doctor.id, "GOOGLE")
     await db.commit()
 
     logger.info("Google Ads connected for doctor %s (customer: %s)",
@@ -191,10 +253,15 @@ async def google_ads_disconnect(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Disconnect Google Ads account."""
+    """Disconnect Google Ads account. Imported campaigns are kept."""
+    from app.services.ad_sync import get_sync_state
+
     doctor.google_ads_refresh_token = None
     doctor.google_ads_customer_id = None
     doctor.google_ads_connected = False
+    state = await get_sync_state(db, doctor.id, "GOOGLE")
+    if state is not None:
+        await db.delete(state)
     await db.commit()
     return {"status": "disconnected"}
 
@@ -213,6 +280,7 @@ async def meta_ads_connect(
     doctor: Doctor = Depends(get_current_doctor),
 ):
     """Start Meta (Facebook) Ads OAuth flow."""
+    _require_ads_enabled()
     if not settings.META_APP_ID or settings.META_APP_ID.startswith("YOUR_"):
         raise HTTPException(
             status_code=400,
@@ -294,9 +362,9 @@ async def meta_ads_callback(
             pages = resp4.json().get("data", [])
 
     except Exception as exc:
-        logger.error("Meta token exchange failed: %s", exc)
+        logger.error("Meta token exchange failed: %s", type(exc).__name__)
         return RedirectResponse(
-            url=f"{FRONTEND_BASE}/dashboard/settings?meta_ads=error"
+            url=f"{FRONTEND_BASE}/dashboard/settings?meta_ads=error&reason=token_exchange"
         )
 
     # Store token (encrypted at rest)
@@ -307,18 +375,28 @@ async def meta_ads_callback(
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
 
-    doctor.meta_ads_access_token = encrypt_value(long_token) if long_token else None
-    doctor.meta_ads_connected = bool(long_token and ad_accounts)
+    if not long_token:
+        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?meta_ads=error&reason=token_exchange")
+
+    # Replaces any expired/revoked token and clears the previous error state.
+    doctor.meta_ads_access_token = encrypt_value(long_token)
+    doctor.meta_ads_connected = bool(ad_accounts)
     doctor.meta_ads_account_id = None
     doctor.meta_ads_page_id = None
     if ad_accounts:
         doctor.meta_ads_account_id = ad_accounts[0]["id"]
+        await _mark_oauth_result(db, doctor.id, "META")
+    else:
+        await _mark_oauth_result(
+            db, doctor.id, "META", "account_selection",
+            "This Facebook login has no Meta ad accounts",
+        )
     if pages:
         doctor.meta_ads_page_id = pages[0]["id"]
 
     await db.commit()
     if not doctor.meta_ads_connected:
-        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?meta_ads=error")
+        return RedirectResponse(url=f"{FRONTEND_BASE}/dashboard/settings?meta_ads=error&reason=no_accounts")
 
     logger.info("Meta Ads connected for doctor %s (ad_account: %s, page: %s)",
                 doctor.full_name, doctor.meta_ads_account_id, doctor.meta_ads_page_id)
@@ -333,11 +411,16 @@ async def meta_ads_disconnect(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Disconnect Meta Ads account."""
+    """Disconnect Meta Ads account. Imported campaigns are kept."""
+    from app.services.ad_sync import get_sync_state
+
     doctor.meta_ads_access_token = None
     doctor.meta_ads_account_id = None
     doctor.meta_ads_page_id = None
     doctor.meta_ads_connected = False
+    state = await get_sync_state(db, doctor.id, "META")
+    if state is not None:
+        await db.delete(state)
     await db.commit()
     return {"status": "disconnected"}
 
@@ -416,109 +499,45 @@ async def verify_razorpay_payment(
 
 
 # ---------------------------------------------------------------------------
-# Google Ads — Import existing campaigns
+# Google Ads / Meta Ads — read-only check, import and re-sync
 # ---------------------------------------------------------------------------
+# Import and re-sync are the same idempotent operation: campaigns are upserted
+# on (clinic, platform, provider campaign id) and their last-30-day metrics are
+# overwritten. A failed provider call never changes stored campaigns and is
+# returned as an error (never as "0 campaigns").
+
+async def _check(platform: str, doctor: Doctor, db: AsyncSession) -> dict:
+    from app.services import ad_sync
+
+    if not settings.ADS_ENABLED:
+        state = await ad_sync.get_sync_state(db, doctor.id, platform)
+        return {"ok": False, "platform": platform, **ad_sync.describe_state(doctor, platform, state)}
+    return await ad_sync.check_connection(db, doctor, platform)
+
+
+async def _sync(platform: str, label: str, doctor: Doctor, db: AsyncSession):
+    from app.services import ad_sync
+
+    _require_ads_enabled()
+    return _sync_response(await ad_sync.sync_campaigns(db, doctor, platform), label)
+
+
+@router.get("/google-ads/check")
+async def check_google_ads(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only Google Ads call verifying this clinic's stored authorization."""
+    return await _check("GOOGLE", doctor, db)
+
 
 @router.post("/google-ads/import-campaigns")
 async def import_google_ads_campaigns(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Import existing Google Ads campaigns into PatientPlex.
-
-    Pulls all campaigns from the doctor's connected Google Ads account
-    and creates corresponding Campaign records in our database.
-    This lets PatientPlex track and optimize campaigns the clinic already has.
-    """
-    from app.models.campaign import AdPlatform, Campaign, CampaignStatus
-    from app.services.google_ads_engine import GoogleAdsEngine
-    from app.core.encryption import decrypt_value
-    if not doctor.google_ads_connected or not doctor.google_ads_refresh_token or not doctor.google_ads_customer_id:
-        raise HTTPException(status_code=409, detail="Reconnect Google Ads and select an accessible customer account")
-    engine = GoogleAdsEngine(db)
-    if not await engine.connect_with_refresh_token(decrypt_value(doctor.google_ads_refresh_token)):
-        raise HTTPException(status_code=502, detail="Google Ads authorization failed")
-    customer_id = doctor.google_ads_customer_id
-    # Fetch campaigns from Google Ads API
-    # Strip dashes from customer ID (Google Ads API requires plain numbers)
-    customer_id = customer_id.replace("-", "").strip()
-
-    # Fetch campaigns from Google Ads API (use LAST_30_DAYS — valid GAQL range)
-    metrics_data = await engine.get_campaign_metrics(customer_id, days=30)
-
-    if metrics_data.get("status") != "success":
-        raise HTTPException(status_code=502, detail="Google Ads data fetch failed; reconnect or check developer token permissions")
-
-    # Import each campaign
-    imported = []
-    from sqlalchemy import select
-    for gads_campaign in metrics_data.get("campaigns", []):
-        # Check if already imported
-        existing = await db.execute(
-            select(Campaign).where(
-                Campaign.doctor_id == doctor.id,
-                Campaign.platform == AdPlatform.GOOGLE,
-                Campaign.platform_campaign_id == str(gads_campaign["campaign_id"]),
-            )
-        )
-        if existing.scalar_one_or_none():
-            continue  # Already imported
-
-        # Create local record
-        # NOTE: cost_inr from REST API is already in INR (micros/1e6), store directly
-        # ctr from REST API is already in percentage (raw * 100), store directly
-        # avg_cpc_inr from REST API is already in INR (micros/1e6), store directly
-        gads_status = gads_campaign.get("status", "UNKNOWN")
-        if gads_status == "ENABLED":
-            local_status = CampaignStatus.ACTIVE
-        elif gads_status == "PAUSED":
-            local_status = CampaignStatus.PAUSED
-        elif gads_status == "REMOVED":
-            local_status = CampaignStatus.COMPLETED
-        else:
-            local_status = CampaignStatus.DRAFT
-
-        # Map Google Ads channel type to our campaign_type
-        channel = gads_campaign.get("channel_type", "SEARCH")
-        campaign_type_map = {
-            "SEARCH": "SEARCH",
-            "DISPLAY": "DISPLAY",
-            "VIDEO": "VIDEO",
-            "SHOPPING": "SHOPPING",
-            "MULTI_CHANNEL": "PMAX",
-            "PERFORMANCE_MAX": "PMAX",
-        }
-
-        campaign = Campaign(
-            doctor_id=doctor.id,
-            platform=AdPlatform.GOOGLE,
-            platform_campaign_id=str(gads_campaign["campaign_id"]),
-            name=gads_campaign.get("name", "Imported Campaign"),
-            campaign_type=campaign_type_map.get(channel, "SEARCH"),
-            status=local_status,
-            daily_budget=round(gads_campaign.get("daily_budget_inr", 0)),
-            total_budget=round(gads_campaign.get("daily_budget_inr", 0) * 30.4),
-            impressions=gads_campaign.get("impressions", 0),
-            clicks=gads_campaign.get("clicks", 0),
-            conversions=int(gads_campaign.get("conversions", 0)),
-            spend=round(gads_campaign.get("cost_inr", 0)),  # Already in INR from REST API
-            cpc=round(gads_campaign.get("avg_cpc_inr", 0), 2),
-            ctr=round(gads_campaign.get("ctr", 0), 2),
-            target_location=f"{doctor.city}, {doctor.state}" if doctor.city else None,
-            target_radius_km=doctor.geo_radius_km,
-            currency="INR",
-        )
-        db.add(campaign)
-        imported.append({"name": campaign.name, "status": campaign.status.value, "google_id": gads_campaign["campaign_id"]})
-
-    await db.commit()
-
-    return {
-        "status": "success",
-        "message": f"Imported {len(imported)} campaigns from Google Ads",
-        "imported": len(imported),
-        "campaigns": imported,
-    }
+    """Import (and refresh) this clinic's Google Ads campaigns and metrics."""
+    return await _sync("GOOGLE", "Google Ads", doctor, db)
 
 
 @router.post("/google-ads/resync-all")
@@ -526,83 +545,35 @@ async def resync_google_ads_campaigns(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Re-sync ALL imported Google Ads campaigns with fresh data from the API.
+    """Re-sync this clinic's Google Ads campaigns (same upsert as import)."""
+    return await _sync("GOOGLE", "Google Ads", doctor, db)
 
-    Fixes: budget amounts, spend values, status, metrics.
-    Use this after import to correct any data discrepancies.
-    """
-    from app.models.campaign import AdPlatform, Campaign, CampaignStatus
-    from app.services.google_ads_engine import GoogleAdsEngine
-    from sqlalchemy import select
-    from app.core.encryption import decrypt_value
-    if not doctor.google_ads_connected or not doctor.google_ads_refresh_token or not doctor.google_ads_customer_id:
-        raise HTTPException(status_code=409, detail="Reconnect Google Ads before synchronizing")
-    engine = GoogleAdsEngine(db)
-    if not await engine.connect_with_refresh_token(decrypt_value(doctor.google_ads_refresh_token)):
-        raise HTTPException(status_code=502, detail="Google Ads authorization failed")
-    customer_id = doctor.google_ads_customer_id
-    customer_id = customer_id.replace("-", "").strip()
-    metrics_data = await engine.get_campaign_metrics(customer_id, days=30)
 
-    if metrics_data.get("status") != "success":
-        raise HTTPException(status_code=502, detail="Google Ads synchronization failed")
+@router.get("/meta-ads/check")
+async def check_meta_ads(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only Meta Graph call verifying this clinic's stored authorization."""
+    return await _check("META", doctor, db)
 
-    # Build lookup from Google data
-    google_data = {str(c["campaign_id"]): c for c in metrics_data.get("campaigns", [])}
 
-    # Update all existing campaigns
-    result = await db.execute(
-        select(Campaign).where(
-            Campaign.doctor_id == doctor.id,
-            Campaign.platform == AdPlatform.GOOGLE,
-        )
-    )
-    existing = result.scalars().all()
-    updated = 0
+@router.post("/meta-ads/import-campaigns")
+async def import_meta_ads_campaigns(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Import (and refresh) this clinic's Meta Ads campaigns and metrics."""
+    return await _sync("META", "Meta Ads", doctor, db)
 
-    for campaign in existing:
-        gads = google_data.get(campaign.platform_campaign_id)
-        if not gads:
-            continue
 
-        # Fix status
-        gads_status = gads.get("status", "UNKNOWN")
-        if gads_status == "ENABLED":
-            campaign.status = CampaignStatus.ACTIVE
-        elif gads_status == "PAUSED":
-            campaign.status = CampaignStatus.PAUSED
-        elif gads_status == "REMOVED":
-            campaign.status = CampaignStatus.COMPLETED
-
-        # Fix budget (now comes as INR from API)
-        campaign.daily_budget = round(gads.get("daily_budget_inr", 0))
-        campaign.total_budget = round(gads.get("daily_budget_inr", 0) * 30.4)
-
-        # Fix metrics (all already in correct units from API)
-        campaign.impressions = gads.get("impressions", 0)
-        campaign.clicks = gads.get("clicks", 0)
-        campaign.conversions = int(gads.get("conversions", 0))
-        campaign.spend = round(gads.get("cost_inr", 0))  # INR, not paise
-        campaign.cpc = round(gads.get("avg_cpc_inr", 0), 2)
-        campaign.ctr = round(gads.get("ctr", 0), 2)
-
-        # Fix campaign type from channel
-        channel = gads.get("channel_type", "SEARCH")
-        type_map = {"SEARCH": "SEARCH", "DISPLAY": "DISPLAY", "VIDEO": "VIDEO", "MULTI_CHANNEL": "PMAX"}
-        campaign.campaign_type = type_map.get(channel, campaign.campaign_type or "SEARCH")
-
-        from datetime import datetime, timezone
-        campaign.last_synced_at = datetime.now(timezone.utc)
-        updated += 1
-
-    await db.commit()
-
-    return {
-        "status": "success",
-        "message": f"Re-synced {updated} campaigns with fresh Google Ads data",
-        "updated": updated,
-        "total_existing": len(existing),
-    }
+@router.post("/meta-ads/resync-all")
+async def resync_meta_ads_campaigns(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Re-sync this clinic's Meta Ads campaigns (same upsert as import)."""
+    return await _sync("META", "Meta Ads", doctor, db)
 
 
 # ---------------------------------------------------------------------------
