@@ -785,71 +785,41 @@ class AIReceptionist:
         slot_time = tool_input.get("slot_time", "10:00")
         slot_date = tool_input.get("slot_date", "")
 
-        # Update conversation
-        conversation.patient_name = patient_name
-        conversation.treatment_interest = treatment
-        conversation.status = ConversationStatus.BOOKED
-
-        # Parse time
         try:
-            hour, minute = map(int, slot_time.split(":"))
-            appt_time = datetime.strptime(f"{slot_date} {slot_time}", "%Y-%m-%d %H:%M")
+            datetime.strptime(f"{slot_date} {slot_time}", "%Y-%m-%d %H:%M")
         except (ValueError, AttributeError):
             return json.dumps({"success": False, "error": "Invalid date or time format"})
 
-        # Try to book on Google Calendar
-        google_event_id = None
-        try:
-            result = await self.calendar_service.book_slot(
-                str(self.doctor.id),
-                appt_time,
-                patient_name,
-                patient_phone,
-                treatment,
-                self.db,
-            )
-            google_event_id = result.get("event_id")
-        except Exception as exc:
-            logger.warning("Calendar booking failed (will create record anyway): %s", exc)
+        # Use the shared booking engine: it validates clinic hours, treatment
+        # and overlapping slots, commits the appointment, and only then sends
+        # the WhatsApp confirmation (tracked for delivery status).
+        from app.services.booking_engine import BookingEngine
 
-        # Create appointment record
-        from datetime import date as date_type, time as time_type
-
-        appointment = Appointment(
-            doctor_id=self.doctor.id,
-            conversation_id=conversation.id,
+        conversation.patient_name = patient_name
+        conversation.treatment_interest = treatment
+        await self.db.flush()
+        booking = await BookingEngine(self.db).book_appointment(
+            doctor=self.doctor,
             patient_name=patient_name,
             patient_phone=patient_phone,
             treatment=treatment,
-            appointment_date=date_type.fromisoformat(slot_date),
-            appointment_time=time_type(hour, minute),
-            google_event_id=google_event_id,
-            status=AppointmentStatus.CONFIRMED,
+            appointment_date=slot_date,
+            appointment_time=slot_time,
+            conversation_id=conversation.id,
+            source="whatsapp",
         )
-        self.db.add(appointment)
-
-        conversation.appointment_datetime = appt_time.replace(tzinfo=timezone.utc)
-        await self.db.flush()
-
-        # Send WhatsApp confirmation
-        await whatsapp_service.send_booking_confirmation(
-            to=patient_phone,
-            doctor_name=self.doctor.full_name,
-            treatment=treatment,
-            date_str=slot_date,
-            time_str=slot_time,
-            clinic_address=f"{self.doctor.clinic_address}, {self.doctor.city}",
-        )
+        if not booking.get("success"):
+            return json.dumps({"success": False, "error": booking.get("error", "Slot is not available")})
 
         return json.dumps({
             "success": True,
-            "appointment_id": str(appointment.id),
+            "appointment_id": str(booking.get("appointment_id")),
             "doctor": self.doctor.full_name,
             "patient": patient_name,
             "treatment": treatment,
             "date": slot_date,
             "time": slot_time,
-            "confirmation_sent": True,
+            "confirmation_sent": bool(booking.get("confirmation_sent")),
         })
 
     def _handle_get_directions(self) -> str:
