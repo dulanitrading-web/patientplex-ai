@@ -67,12 +67,12 @@ async def generate_google_ad_copy(doctor: Doctor) -> dict:
         city=doctor.city or "",
     )
 
-    result = await _generate_ad_copy(prompt)
+    result = await _generate_ad_copy(prompt, required_key="headlines")
     if result:
-        return result
+        return {**result, "source": "ai"}
 
     # Fallback: template-based copy
-    return _fallback_google_copy(doctor)
+    return {**_fallback_google_copy(doctor), "source": "template"}
 
 
 async def generate_meta_ad_copy(doctor: Doctor) -> dict:
@@ -91,24 +91,30 @@ async def generate_meta_ad_copy(doctor: Doctor) -> dict:
         city=doctor.city or "",
     )
 
-    result = await _generate_ad_copy(prompt)
+    result = await _generate_ad_copy(prompt, required_key="variations")
     if result:
-        return result
+        return {**result, "source": "ai"}
 
-    return _fallback_meta_copy(doctor)
+    return {**_fallback_meta_copy(doctor), "source": "template"}
 
 
-async def _generate_ad_copy(prompt: str) -> dict | None:
-    """Parse generated copy and fall back explicitly for campaign drafting."""
+async def _generate_ad_copy(prompt: str, *, required_key: str) -> dict | None:
+    """Return parsed model copy, or None so the caller uses labelled template copy."""
     try:
         text = await generate_text("Return only the requested JSON object.", prompt)
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].removesuffix("```").strip()
         result = json.loads(text)
-        return result if isinstance(result, dict) else None
-    except (AIProviderError, ValueError):
-        logger.warning("Using template ad copy because generated copy is unavailable")
+    except AIProviderError as exc:
+        logger.warning("Using template ad copy: AI provider error kind=%s", exc.kind)
         return None
+    except ValueError:
+        logger.warning("Using template ad copy: model output was not valid JSON")
+        return None
+    if not isinstance(result, dict) or not isinstance(result.get(required_key), list) or not result[required_key]:
+        logger.warning("Using template ad copy: model output missing '%s'", required_key)
+        return None
+    return result
 
 
 def _fallback_google_copy(doctor: Doctor) -> dict:

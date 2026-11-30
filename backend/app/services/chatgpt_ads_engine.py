@@ -1,21 +1,31 @@
-"""ChatGPT Ads Engine — manages sponsored responses in ChatGPT search.
+"""ChatGPT Ads — local campaign drafts plus a read-only credential check.
 
-OpenAI's ad platform targets users asking health/treatment questions in ChatGPT.
-When a user asks "best dentist near me" or "laser hair removal cost in Mumbai",
-PatientPlex clinics can appear as sponsored answers with booking links.
+What exists upstream (checked 2026-11-30):
+- OpenAI runs a beta self-serve Ads Manager
+  (https://openai.com/index/new-ways-to-buy-chatgpt-ads/) and documents an
+  Ads API at https://developers.openai.com/ads: base URL
+  https://api.ads.openai.com/v1, ``Authorization: Bearer <Ads API key>``, each
+  key scoped to one ad account, and ``GET /ad_account`` to confirm a key works.
+- OpenAI's ad policies (https://openai.com/policies/ad-policies/) restrict
+  regulated medical services: health advertisers may be approved case by case
+  in the US only, and healthcare ads outside the US are generally prohibited.
 
-Campaign types:
-- SPONSORED_ANSWER: Appear when users ask treatment-related questions
-- SEARCH_AD: Show in ChatGPT search results for health queries
-- PRODUCT_LISTING: Feature clinic treatments in ChatGPT shopping/health cards
+What PatientPlex does:
+- ``check_chatgpt_ads_status`` performs only ``GET /ad_account`` with
+  CHATGPT_ADS_API_KEY (never OPENAI_API_KEY) and sends no request body, so no
+  clinic, patient or appointment data reaches OpenAI from this module.
+- Campaigns are local DRAFT records. PatientPlex does not create, launch, fund
+  or activate campaigns on OpenAI.
 """
 
+import hashlib
 import logging
-import uuid
-from datetime import datetime, timezone
+import time
 from typing import Optional
+from uuid import UUID
 
-from sqlalchemy import select
+import httpx
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -23,6 +33,131 @@ from app.models.campaign import AdPlatform, Campaign, CampaignStatus
 from app.models.doctor import Doctor
 
 logger = logging.getLogger(__name__)
+
+CHATGPT_ADS_DOCS_URL = "https://developers.openai.com/ads"
+CHATGPT_ADS_POLICY_URL = "https://openai.com/policies/ad-policies/"
+NOT_SUPPORTED_MESSAGE = (
+    "PatientPlex does not create or launch ChatGPT Ads campaigns. This is a local "
+    "draft only; create and fund campaigns in OpenAI Ads Manager."
+)
+HEALTHCARE_ELIGIBILITY_NOTE = (
+    "OpenAI restricts regulated medical-services ads: health advertisers are approved "
+    "case by case in the US only, and healthcare ads outside the US are generally prohibited."
+)
+
+_STATUS_CACHE_TTL_SECONDS = 300
+_status_cache: dict[str, tuple[float, dict]] = {}
+
+
+def _status(status: str, detail: str, **extra) -> dict:
+    return {
+        "status": status,
+        "detail": detail,
+        "credential_env_var": "CHATGPT_ADS_API_KEY",
+        "credential_kind": "OpenAI Ads API key from OpenAI Ads Manager (not the OPENAI_API_KEY model key)",
+        "credentials_configured": bool(settings.CHATGPT_ADS_API_KEY),
+        "docs_url": CHATGPT_ADS_DOCS_URL,
+        "policy_url": CHATGPT_ADS_POLICY_URL,
+        "eligibility_note": HEALTHCARE_ELIGIBILITY_NOTE,
+        "campaign_management_supported": False,
+        **extra,
+    }
+
+
+async def check_chatgpt_ads_status(*, use_cache: bool = True) -> dict:
+    """Return the truthful ChatGPT Ads integration status.
+
+    Statuses: not_configured, misconfigured, credentials_invalid, not_eligible,
+    not_supported, error, connected. ``connected`` is returned only after a
+    successful read-only ``GET /ad_account``.
+    """
+    key = settings.CHATGPT_ADS_API_KEY
+    if not key:
+        return _status(
+            "not_configured",
+            "Not configured: set CHATGPT_ADS_API_KEY to an OpenAI Ads API key from "
+            "OpenAI Ads Manager. The OPENAI_API_KEY model key does not work here.",
+        )
+    if settings.OPENAI_API_KEY and key == settings.OPENAI_API_KEY:
+        return _status(
+            "misconfigured",
+            "CHATGPT_ADS_API_KEY has the same value as OPENAI_API_KEY. ChatGPT Ads needs an "
+            "Ads API key from OpenAI Ads Manager, not a model API key.",
+        )
+
+    cache_key = hashlib.sha256(f"{settings.CHATGPT_ADS_API_BASE}|{key}".encode()).hexdigest()
+    cached = _status_cache.get(cache_key)
+    if use_cache and cached and time.monotonic() - cached[0] < _STATUS_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    url = f"{settings.CHATGPT_ADS_API_BASE.rstrip('/')}/ad_account"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5)) as client:
+            resp = await client.get(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
+    except httpx.TimeoutException:
+        logger.warning("ChatGPT Ads status check timed out")
+        return _status("error", "The OpenAI Ads API did not respond (timeout). Try again later.")
+    except httpx.HTTPError as exc:
+        logger.warning("ChatGPT Ads status check failed: %s", type(exc).__name__)
+        return _status("error", "Could not reach the OpenAI Ads API.")
+
+    if resp.status_code == 401:
+        result = _status(
+            "credentials_invalid",
+            "OpenAI rejected CHATGPT_ADS_API_KEY (HTTP 401). Create a new Ads API key in OpenAI Ads Manager.",
+        )
+    elif resp.status_code == 403:
+        result = _status(
+            "not_eligible",
+            "The Ads API key was recognised but has no access to an ad account (HTTP 403). "
+            "Check the account's eligibility and status in OpenAI Ads Manager.",
+        )
+    elif resp.status_code == 404:
+        result = _status(
+            "not_supported",
+            "The OpenAI Ads API endpoint was not found (HTTP 404); the API may not be available to this account.",
+        )
+    elif not resp.is_success:
+        logger.warning("ChatGPT Ads status check: HTTP %s", resp.status_code)
+        return _status("error", f"OpenAI Ads API error (HTTP {resp.status_code}). Try again later.")
+    else:
+        try:
+            account = resp.json()
+        except ValueError:
+            account = None
+        if not isinstance(account, dict):
+            return _status("error", "The OpenAI Ads API returned an unreadable response.")
+        review = account.get("review") if isinstance(account.get("review"), dict) else {}
+        review_status = str(review.get("status") or "").lower() or None
+        account_status = str(account.get("status") or "").lower() or None
+        name = (
+            account.get("account_name") or account.get("brand_name")
+            or account.get("legal_name") or account.get("id") or "unnamed"
+        )
+        summary = {
+            "account_id": account.get("id"),
+            "account_name": name,
+            "account_status": account_status,
+            "review_status": review_status,
+            "currency_code": account.get("currency_code"),
+        }
+        if review_status in ("rejected", "denied") or account_status in ("disabled", "suspended", "closed", "rejected"):
+            result = _status(
+                "not_eligible",
+                f"Ad account '{name}' cannot run ads (review: {review_status or 'n/a'}, "
+                f"status: {account_status or 'n/a'}).",
+                account=summary,
+            )
+        else:
+            result = _status(
+                "connected",
+                f"Ads API key verified for ad account '{name}' (read-only check). "
+                "Campaigns are managed in OpenAI Ads Manager.",
+                account=summary,
+            )
+
+    _status_cache[cache_key] = (time.monotonic(), result)
+    return result
 
 
 # Health-related query categories that ChatGPT users commonly ask
@@ -90,23 +225,21 @@ BID_STRATEGIES = {
 
 
 class ChatGPTAdsEngine:
-    """Manages ChatGPT/OpenAI advertising campaigns for healthcare clinics.
+    """Local ChatGPT Ads campaign drafts for a clinic.
 
-    ChatGPT ads are unique because they appear in conversational context —
-    when a user is actively researching health treatments, the clinic's
-    sponsored answer appears naturally in the conversation flow.
-
-    This is different from Google/Meta because:
-    1. Higher intent — users are actively asking questions, not just browsing
-    2. Conversational format — ads feel like expert answers, not banner ads
-    3. Trust factor — appearing in ChatGPT lends credibility
-    4. Lower competition — newer platform, fewer advertisers in healthcare
+    Nothing here calls OpenAI. Every campaign lookup is scoped to the owning
+    doctor. Drafts never leave DRAFT status from PatientPlex.
     """
 
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.api_base = "https://ads.openai.com/v1"
-        self.api_key = getattr(settings, "CHATGPT_ADS_API_KEY", None) or None
+
+    async def _get_campaign(self, campaign_id, doctor_id=None) -> Campaign | None:
+        conditions = [Campaign.id == campaign_id, Campaign.platform == AdPlatform.CHATGPT]
+        if doctor_id is not None:
+            conditions.append(Campaign.doctor_id == doctor_id)
+        result = await self.db.execute(select(Campaign).where(and_(*conditions)))
+        return result.scalar_one_or_none()
 
     async def create_campaign(
         self,
@@ -114,11 +247,7 @@ class ChatGPTAdsEngine:
         campaign_type: str = "SPONSORED_ANSWER",
         bid_strategy: str = "balanced",
     ) -> Campaign:
-        """Create a ChatGPT sponsored answer campaign.
-
-        Targets health-related queries relevant to the doctor's specialty
-        and location. Automatically generates sponsored answer content.
-        """
+        """Save a local ChatGPT Ads campaign draft (not sent to OpenAI)."""
         specialty = (
             doctor.specialty.value.replace("_", " ").title()
             if doctor.specialty
@@ -126,42 +255,23 @@ class ChatGPTAdsEngine:
         )
         city = doctor.city or "India"
 
-        # Allocate 15% of total budget to ChatGPT (emerging high-intent channel)
+        # Planning figure only: 15% of the monthly budget. Nothing is spent.
         chatgpt_monthly = round(doctor.monthly_budget * 0.15)
         daily_budget = max(round(chatgpt_monthly / 30.4), 150)
 
         campaign_name = f"PP_CGT_{campaign_type}_{doctor.clinic_name}_{specialty}"
-
-        # Get relevant keywords for this specialty
         keywords = self._get_keywords_for_specialty(specialty, city)
+        sponsored_content = self._template_sponsored_content(doctor, specialty, city)
 
-        # Generate sponsored answer content
-        sponsored_content = await self._generate_sponsored_content(
-            doctor, specialty, city
-        )
-
-        # Build targeting
         targeting = {
             "query_categories": [specialty.lower().replace(" ", "_")],
-            "keywords": keywords[:20],  # Top 20 keywords
+            "keywords": keywords[:20],
             "locations": [{"city": city, "country": "IN"}],
-            "languages": ["en", "hi"],  # English + Hindi
-            "intent_signals": [
-                "treatment_research",
-                "cost_comparison",
-                "doctor_search",
-                "appointment_booking",
-            ],
-            "negative_keywords": [
-                "free",
-                "home remedy",
-                "DIY",
-                "self treatment",
-            ],
+            "languages": ["en", "hi"],
+            "negative_keywords": ["free", "home remedy", "DIY", "self treatment"],
+            "bid_strategy": bid_strategy,
+            "bid_config": BID_STRATEGIES.get(bid_strategy, BID_STRATEGIES["balanced"]),
         }
-
-        # Bid configuration
-        bid_config = BID_STRATEGIES.get(bid_strategy, BID_STRATEGIES["balanced"])
 
         campaign = Campaign(
             doctor_id=doctor.id,
@@ -182,38 +292,18 @@ class ChatGPTAdsEngine:
                 else None
             ),
             status=CampaignStatus.DRAFT,
+            error_message=NOT_SUPPORTED_MESSAGE,
         )
-
-        try:
-            platform_ids = await self._create_on_openai(campaign, doctor, bid_config)
-            campaign.platform_campaign_id = platform_ids.get("campaign_id")
-            campaign.status = CampaignStatus.PENDING_REVIEW
-        except Exception as exc:
-            logger.error("ChatGPT Ads creation failed: %s", exc)
-            campaign.error_message = str(exc)
-
         self.db.add(campaign)
         await self.db.flush()
-
-        logger.info(
-            "Created ChatGPT ads campaign for Dr. %s (%s, ₹%d/day)",
-            doctor.full_name,
-            campaign_type,
-            daily_budget,
-        )
+        logger.info("Saved local ChatGPT Ads draft %s", campaign.id)
         return campaign
 
-    async def get_campaign_performance(self, campaign_id: int) -> dict:
-        """Get impressions, clicks, conversions from ChatGPT ad campaign."""
-        result = await self.db.execute(
-            select(Campaign).where(Campaign.id == campaign_id)
-        )
-        campaign = result.scalar_one_or_none()
+    async def get_campaign_performance(self, campaign_id: UUID, doctor_id) -> dict:
+        """Metrics stored locally. Never synced from OpenAI."""
+        campaign = await self._get_campaign(campaign_id, doctor_id)
         if not campaign:
             return {"error": "Campaign not found"}
-
-        # In production, sync with OpenAI Ads API first
-        # await self._sync_from_openai(campaign)
 
         ctr = (campaign.clicks / campaign.impressions * 100) if campaign.impressions else 0
         cpc = (campaign.spend / campaign.clicks) if campaign.clicks else 0
@@ -221,9 +311,11 @@ class ChatGPTAdsEngine:
         cost_per_conv = (campaign.spend / campaign.conversions) if campaign.conversions else 0
 
         return {
-            "campaign_id": campaign.id,
+            "campaign_id": str(campaign.id),
             "campaign_name": campaign.name,
             "status": campaign.status.value if campaign.status else "unknown",
+            "data_source": "local_only",
+            "note": "ChatGPT Ads metrics are not synced from OpenAI.",
             "metrics": {
                 "impressions": campaign.impressions or 0,
                 "clicks": campaign.clicks or 0,
@@ -234,45 +326,18 @@ class ChatGPTAdsEngine:
                 "conversion_rate_percent": round(conv_rate, 2),
                 "cost_per_conversion": round(cost_per_conv, 2),
             },
-            "top_queries": await self._get_top_queries(campaign),
-            "last_synced": (
-                campaign.last_synced_at.isoformat() if campaign.last_synced_at else None
-            ),
+            "top_queries": [],
+            "last_synced": None,
         }
 
-    async def optimize_keywords(self, campaign_id: int) -> dict:
-        """AI-powered keyword optimization for health search queries.
-
-        Analyzes which treatment queries convert best and suggests
-        new keyword opportunities based on search trends.
-        """
-        result = await self.db.execute(
-            select(Campaign).where(Campaign.id == campaign_id)
-        )
-        campaign = result.scalar_one_or_none()
+    async def optimize_keywords(self, campaign_id: UUID, doctor_id) -> dict:
+        """Suggest extra keywords from the static specialty list (no performance data)."""
+        campaign = await self._get_campaign(campaign_id, doctor_id)
         if not campaign:
             return {"error": "Campaign not found"}
 
         current_keywords = campaign.keywords or []
-
-        # Analyze performance by keyword (placeholder — real impl uses OpenAI API)
-        optimization = {
-            "campaign_id": campaign_id,
-            "current_keyword_count": len(current_keywords),
-            "recommendations": {
-                "pause": [],  # Low-performing keywords to pause
-                "boost": [],  # High-performing keywords to increase bids
-                "add": [],  # New keyword suggestions
-                "negative": [],  # Keywords to exclude
-            },
-            "estimated_impact": {
-                "ctr_improvement_percent": 12,
-                "cpc_reduction_percent": 8,
-                "conversion_increase_percent": 15,
-            },
-        }
-
-        # Get specialty-specific suggestions
+        suggestions: list[str] = []
         if campaign.target_location:
             specialty_key = self._detect_specialty_from_keywords(current_keywords)
             if specialty_key and specialty_key in HEALTH_QUERY_CATEGORIES:
@@ -280,253 +345,149 @@ class ChatGPTAdsEngine:
                     kw.replace("{city}", campaign.target_location)
                     for kw in HEALTH_QUERY_CATEGORIES[specialty_key]
                 ]
-                new_suggestions = [kw for kw in all_keywords if kw not in current_keywords]
-                optimization["recommendations"]["add"] = new_suggestions[:5]
+                suggestions = [kw for kw in all_keywords if kw not in current_keywords][:5]
 
-        return optimization
+        return {
+            "campaign_id": str(campaign.id),
+            "current_keyword_count": len(current_keywords),
+            "source": "template",
+            "note": "Suggestions come from a static keyword list; no ChatGPT Ads performance data is available.",
+            "recommendations": {"pause": [], "boost": [], "add": suggestions, "negative": []},
+        }
 
-    async def generate_sponsored_content(
-        self, doctor_id: int, treatment: str
-    ) -> dict:
-        """Generate compelling sponsored answer content for ChatGPT.
-
-        Creates content that feels like an expert answer rather than an ad.
-        Includes clinic details, treatment info, and a clear CTA.
-        """
-        result = await self.db.execute(
-            select(Doctor).where(Doctor.id == doctor_id)
-        )
-        doctor = result.scalar_one_or_none()
-        if not doctor:
-            return {"error": "Doctor not found"}
-
+    async def generate_sponsored_content(self, doctor: Doctor, treatment: str) -> dict:
+        """Template sponsored-answer draft built from the doctor's own profile."""
         city = doctor.city or "your city"
-
-        content = {
+        specialty = doctor.specialty.value.replace("_", " ").title() if doctor.specialty else "Specialist"
+        return {
+            "source": "template",
             "sponsored_answer": {
                 "headline": f"{treatment} at {doctor.clinic_name}, {city}",
                 "body": (
                     f"Dr. {doctor.full_name} at {doctor.clinic_name} offers "
-                    f"expert {treatment.lower()} with modern equipment and "
-                    f"personalized care. Book a consultation to discuss your "
-                    f"treatment options and get a transparent cost estimate."
+                    f"{treatment.lower()} consultations. Book a consultation to discuss your "
+                    f"treatment options and get a cost estimate."
                 ),
-                "cta_text": "Book Free Consultation",
+                "cta_text": "Book Consultation",
                 "cta_url": (
                     f"https://{doctor.subdomain_slug}.patientplex.ai/book"
                     if doctor.subdomain_slug
-                    else "#"
+                    else None
                 ),
             },
-            "trust_signals": [
-                f"Dr. {doctor.full_name} — {doctor.specialty.value.replace('_', ' ').title() if doctor.specialty else 'Specialist'}",
-                f"Located in {city}",
-                "Verified clinic on PatientPlex",
-            ],
+            "trust_signals": [f"Dr. {doctor.full_name} — {specialty}", f"Located in {city}"],
             "treatment": treatment,
+            "eligibility_note": HEALTHCARE_ELIGIBILITY_NOTE,
         }
 
-        return content
-
-    async def pause_campaign(self, campaign_id: int) -> dict:
-        """Pause an active ChatGPT ads campaign."""
-        result = await self.db.execute(
-            select(Campaign).where(Campaign.id == campaign_id)
-        )
-        campaign = result.scalar_one_or_none()
+    async def pause_campaign(self, campaign_id: UUID, doctor_id) -> dict:
+        campaign = await self._get_campaign(campaign_id, doctor_id)
         if not campaign:
             return {"error": "Campaign not found"}
-
         campaign.status = CampaignStatus.PAUSED
         await self.db.commit()
-        logger.info("Paused ChatGPT campaign %s", campaign.name)
-        return {"status": "paused", "campaign_id": campaign_id}
-
-    async def resume_campaign(self, campaign_id: int) -> dict:
-        """Resume a paused ChatGPT ads campaign."""
-        result = await self.db.execute(
-            select(Campaign).where(Campaign.id == campaign_id)
-        )
-        campaign = result.scalar_one_or_none()
-        if not campaign:
-            return {"error": "Campaign not found"}
-
-        campaign.status = CampaignStatus.ACTIVE
-        await self.db.commit()
-        logger.info("Resumed ChatGPT campaign %s", campaign.name)
-        return {"status": "active", "campaign_id": campaign_id}
+        return {"status": "paused", "campaign_id": str(campaign.id), "api": "local_only"}
 
     async def get_keyword_suggestions(
         self, specialty: str, location: Optional[str] = None
     ) -> list[dict]:
         """Get keyword suggestions for a given specialty and location."""
         specialty_key = specialty.lower().replace(" ", "_")
-
-        # Check direct match first, then partial match
+        city = location or "{city}"
         matching_keywords = []
         for key, keywords in HEALTH_QUERY_CATEGORIES.items():
             if key == specialty_key or specialty_key in key or key in specialty_key:
-                city = location or "{city}"
                 matching_keywords.extend(
                     {"keyword": kw.replace("{city}", city), "category": key}
                     for kw in keywords
                 )
-
-        # Always include general keywords
         if "general" in HEALTH_QUERY_CATEGORIES:
-            city = location or "{city}"
             matching_keywords.extend(
                 {"keyword": kw.replace("{city}", city), "category": "general"}
                 for kw in HEALTH_QUERY_CATEGORIES["general"]
             )
-
         return matching_keywords
 
-    async def calculate_roi(self, campaign_id: int) -> dict:
-        """Calculate ROI for a ChatGPT ads campaign."""
-        result = await self.db.execute(
-            select(Campaign).where(Campaign.id == campaign_id)
-        )
-        campaign = result.scalar_one_or_none()
+    async def calculate_roi(self, campaign_id: UUID, doctor_id) -> dict:
+        campaign = await self._get_campaign(campaign_id, doctor_id)
         if not campaign:
             return {"error": "Campaign not found"}
 
         spend = float(campaign.spend or 0)
         conversions = campaign.conversions or 0
-
-        # Average patient lifetime value by specialty (INR)
-        avg_ltv = 8000  # Default
+        avg_ltv = 8000  # Assumed average patient value (INR), not measured
         cost_per_conversion = spend / conversions if conversions > 0 else 0
         revenue_estimate = conversions * avg_ltv
         roi_percent = ((revenue_estimate - spend) / spend * 100) if spend > 0 else 0
 
         return {
-            "campaign_id": campaign_id,
+            "campaign_id": str(campaign.id),
+            "data_source": "local_only",
             "spend": spend,
             "conversions": conversions,
             "cost_per_conversion": round(cost_per_conversion, 2),
             "estimated_revenue": revenue_estimate,
             "roi_percent": round(roi_percent, 1),
             "avg_patient_ltv": avg_ltv,
+            "avg_patient_ltv_is_assumption": True,
         }
 
-    # ------------------------------------------------------------------
-    # WRITE API — Edit/update ChatGPT Ads campaigns
-    # ------------------------------------------------------------------
+    # ── Local edits used by /campaigns (never sent to OpenAI) ──────────────
 
     async def update_campaign_status(self, campaign_id, new_status: str) -> dict:
-        """Enable or pause a ChatGPT ads campaign."""
-        from sqlalchemy import select as sa_select
-        result = await self.db.execute(sa_select(Campaign).where(Campaign.id == campaign_id))
-        campaign = result.scalar_one_or_none()
+        campaign = await self._get_campaign(campaign_id)
         if not campaign:
             return {"status": "error", "message": "Campaign not found"}
-
-        campaign.status = CampaignStatus.ACTIVE if new_status == "ACTIVE" else CampaignStatus.PAUSED
+        if new_status == "ACTIVE":
+            return {"status": "error", "api": "not_supported", "message": NOT_SUPPORTED_MESSAGE}
+        campaign.status = CampaignStatus.PAUSED
         await self.db.commit()
-
-        if self.api_key and campaign.platform_campaign_id:
-            # POST {api_base}/campaigns/{id}/status
-            logger.info("ChatGPT campaign %s set to %s", campaign.name, new_status)
-
-        return {"status": "success", "new_status": new_status}
+        return {"status": "success", "new_status": "PAUSED", "api": "local_only"}
 
     async def update_budget(self, campaign_id, new_daily_inr: float) -> dict:
-        """Update ChatGPT ads campaign daily budget."""
-        result = await self.db.execute(select(Campaign).where(Campaign.id == campaign_id))
-        campaign = result.scalar_one_or_none()
+        campaign = await self._get_campaign(campaign_id)
         if not campaign:
             return {"status": "error", "message": "Campaign not found"}
-
         campaign.daily_budget = round(new_daily_inr)
         campaign.total_budget = round(new_daily_inr * 30.4)
         await self.db.commit()
-        return {"status": "success", "new_daily_budget_inr": new_daily_inr}
-
-    async def update_keywords(self, campaign_id, add: list[str] = None, remove: list[str] = None) -> dict:
-        """Add or remove keywords from a ChatGPT ads campaign."""
-        result = await self.db.execute(select(Campaign).where(Campaign.id == campaign_id))
-        campaign = result.scalar_one_or_none()
-        if not campaign:
-            return {"status": "error", "message": "Campaign not found"}
-
-        current = list(campaign.keywords or [])
-        if add:
-            current.extend(add)
-        if remove:
-            current = [k for k in current if k not in remove]
-
-        campaign.keywords = list(dict.fromkeys(current))
-        await self.db.commit()
-        return {"status": "success", "total_keywords": len(campaign.keywords)}
+        return {
+            "status": "success",
+            "new_daily_budget_inr": new_daily_inr,
+            "api": "local_only",
+            "message": "Saved on the local draft only; nothing is spent on ChatGPT Ads.",
+        }
 
     async def update_sponsored_content(
         self, campaign_id, headline: str, body: str, cta: str = "Book Consultation"
     ) -> dict:
-        """Update the sponsored answer content for a ChatGPT ads campaign."""
-        result = await self.db.execute(select(Campaign).where(Campaign.id == campaign_id))
-        campaign = result.scalar_one_or_none()
+        campaign = await self._get_campaign(campaign_id)
         if not campaign:
             return {"status": "error", "message": "Campaign not found"}
-
-        campaign.ad_copy = {
-            **(campaign.ad_copy or {}),
-            "headline": headline,
-            "body": body,
-            "cta": cta,
-        }
+        campaign.ad_copy = {**(campaign.ad_copy or {}), "headline": headline, "body": body, "cta": cta}
         await self.db.commit()
-        return {"status": "success", "ad_copy": campaign.ad_copy}
+        return {"status": "success", "ad_copy": campaign.ad_copy, "api": "local_only"}
 
-    async def update_bid_strategy(self, campaign_id, strategy: str = "balanced") -> dict:
-        """Change the bid strategy for a ChatGPT ads campaign.
-
-        strategy: "aggressive", "balanced", "conservative"
-        """
-        result = await self.db.execute(select(Campaign).where(Campaign.id == campaign_id))
-        campaign = result.scalar_one_or_none()
-        if not campaign:
-            return {"status": "error", "message": "Campaign not found"}
-
-        bid_config = BID_STRATEGIES.get(strategy, BID_STRATEGIES["balanced"])
-
-        audiences = campaign.target_audiences or {}
-        audiences["bid_strategy"] = strategy
-        audiences["bid_config"] = bid_config
-        campaign.target_audiences = audiences
-        await self.db.commit()
-
-        return {"status": "success", "bid_strategy": strategy, "config": bid_config}
-
-    # ---- Private helpers ----
+    # ── Private helpers ─────────────────────────────────────────────────────
 
     def _get_keywords_for_specialty(self, specialty: str, city: str) -> list[str]:
-        """Get relevant keywords for a doctor's specialty."""
         specialty_key = specialty.lower().replace(" ", "_")
         keywords = []
-
         for key, kw_list in HEALTH_QUERY_CATEGORIES.items():
             if key in specialty_key or specialty_key in key:
                 keywords.extend(kw.replace("{city}", city) for kw in kw_list)
-
-        # Add general keywords
         keywords.extend(
-            kw.replace("{city}", city)
-            for kw in HEALTH_QUERY_CATEGORIES.get("general", [])
+            kw.replace("{city}", city) for kw in HEALTH_QUERY_CATEGORIES.get("general", [])
         )
+        return list(dict.fromkeys(keywords))
 
-        return list(set(keywords))
-
-    async def _generate_sponsored_content(
-        self, doctor: Doctor, specialty: str, city: str
-    ) -> dict:
-        """Auto-generate sponsored answer content for the campaign."""
+    def _template_sponsored_content(self, doctor: Doctor, specialty: str, city: str) -> dict:
         return {
-            "headline": f"Expert {specialty} Care in {city}",
+            "source": "template",
+            "headline": f"{specialty} Care in {city}",
             "body": (
-                f"{doctor.clinic_name} offers comprehensive {specialty.lower()} "
-                f"services with experienced specialists. Book a consultation today "
-                f"to discuss your treatment options."
+                f"{doctor.clinic_name} offers {specialty.lower()} services. "
+                f"Book a consultation to discuss your treatment options."
             ),
             "cta": "Book Consultation",
             "clinic_name": doctor.clinic_name,
@@ -534,37 +495,11 @@ class ChatGPTAdsEngine:
             "format": "sponsored_answer",
         }
 
-    async def _create_on_openai(
-        self, campaign: Campaign, doctor: Doctor, bid_config: dict
-    ) -> dict:
-        """Create campaign on OpenAI Ads API.
-
-        NOTE: Structured placeholder. Replace with actual OpenAI Ads API
-        calls when the platform opens for healthcare advertisers.
-
-        OpenAI Ads API flow (expected):
-        1. POST /campaigns — Create campaign with targeting
-        2. POST /campaigns/{id}/ad_groups — Create ad group
-        3. POST /campaigns/{id}/ads — Create sponsored answer ad
-        4. POST /campaigns/{id}/activate — Go live
-        """
-        return {
-            "campaign_id": f"cgt_draft_{uuid.uuid4().hex[:12]}",
-        }
-
-    async def _get_top_queries(self, campaign: Campaign) -> list[dict]:
-        """Get top-performing search queries for the campaign."""
-        # Placeholder — real impl pulls from OpenAI analytics
-        return []
-
     def _detect_specialty_from_keywords(self, keywords: list[str]) -> Optional[str]:
-        """Detect which specialty a set of keywords belongs to."""
         keyword_text = " ".join(keywords).lower()
         scores = {}
         for specialty, kw_list in HEALTH_QUERY_CATEGORIES.items():
-            score = sum(
-                1 for kw in kw_list if any(word in keyword_text for word in kw.split())
-            )
+            score = sum(1 for kw in kw_list if any(word in keyword_text for word in kw.split()))
             if score > 0:
                 scores[specialty] = score
         return max(scores, key=scores.get) if scores else None

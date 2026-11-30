@@ -294,7 +294,8 @@ async def meta_ads_callback(
             pages = resp4.json().get("data", [])
 
     except Exception as exc:
-        logger.error("Meta token exchange failed: %s", exc)
+        # str(exc) on httpx errors includes the request URL, which carries client_secret/tokens.
+        logger.error("Meta token exchange failed: %s", type(exc).__name__)
         return RedirectResponse(
             url=f"{FRONTEND_BASE}/dashboard/settings?meta_ads=error"
         )

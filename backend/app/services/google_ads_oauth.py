@@ -111,8 +111,8 @@ async def get_google_ads_customer_ids(access_token: str) -> list[dict]:
         # This endpoint uses the OAuth user's own access and doesn't need MCC context.
         # Including an MCC login-customer-id when the user isn't an MCC client causes 403.
 
-        logger.info("Listing accessible customers with dev-token=%s...",
-                     settings.GOOGLE_ADS_DEVELOPER_TOKEN[:6] if settings.GOOGLE_ADS_DEVELOPER_TOKEN else "NONE")
+        logger.info("Listing accessible customers (developer token set: %s)",
+                     bool(settings.GOOGLE_ADS_DEVELOPER_TOKEN))
 
         async with httpx.AsyncClient() as client:
             resp = await client.get(api_url, headers=headers, timeout=15)

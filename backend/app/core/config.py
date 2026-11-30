@@ -97,18 +97,24 @@ class Settings(BaseSettings):
     # Redis (caching + rate limiting)
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Claude API (AI ad copy generation + receptionist)
+    # AI model providers (see app/services/ai.py).
+    # AI_PROVIDER selects the provider for dashboard chat, ad copy and agents:
+    # "anthropic" (ANTHROPIC_API_KEY or legacy CLAUDE_API_KEY) or "openai" (OPENAI_API_KEY).
+    # OPENAI_API_KEY is a model API key; it is NOT the ChatGPT Ads advertiser key.
     AI_PROVIDER: str = "anthropic"
-    AI_MODEL: str = ""
+    AI_MODEL: str = ""                  # Overrides the model for AI_PROVIDER when set
+    AI_EFFORT: str = "low"              # Anthropic output_config.effort / OpenAI reasoning.effort; "" to omit
     OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = ""              # Default: gpt-6.1-terra
     ANTHROPIC_API_KEY: str = ""
-    CLAUDE_API_KEY: str = ""
+    CLAUDE_API_KEY: str = ""            # Legacy name for ANTHROPIC_API_KEY
+    ANTHROPIC_MODEL: str = ""           # Default: claude-sonnet-5-5 (also used by the receptionist)
 
     # Free/alternative LLM (OpenAI-compatible endpoint — Groq, Together, Ollama, etc.)
-    # Set these to use a free model instead of Claude API for the receptionist
+    # Tried first by the WhatsApp/SMS receptionist, before Anthropic.
     FREE_LLM_API_KEY: str = ""          # e.g. Groq API key
     FREE_LLM_BASE_URL: str = ""         # e.g. https://api.groq.com/openai/v1
-    FREE_LLM_MODEL: str = "llama-3.3-70b-versatile"  # Model to use
+    FREE_LLM_MODEL: str = "openai/gpt-oss-120b"  # Groq shut down llama-3.3-70b-versatile on 2026-08-16
 
     # Cron endpoint protection — set to a random string; pass as X-Cron-Key header
     CRON_SECRET: str = ""
@@ -128,8 +134,11 @@ class Settings(BaseSettings):
     # Google My Business API
     GOOGLE_GMB_API_KEY: str = ""
 
-    # ChatGPT Ads (OpenAI Sponsored Answers)
+    # ChatGPT Ads — OpenAI Ads API key (scoped to one ad account, created in
+    # OpenAI Ads Manager). Separate credential from OPENAI_API_KEY. Used only
+    # for a read-only GET /ad_account status check.
     CHATGPT_ADS_API_KEY: str = ""
+    CHATGPT_ADS_API_BASE: str = "https://api.ads.openai.com/v1"
 
     # Google Analytics 4
     GA4_MEASUREMENT_ID: str = ""      # G-XXXXXXXXXX

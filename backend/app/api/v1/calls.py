@@ -103,7 +103,7 @@ async def handle_incoming_call(
     called = form.get("To", "")
     call_sid = form.get("CallSid", "")
 
-    logger.info("Incoming call: %s → %s (SID: %s)", _mask_phone(caller), called, call_sid)
+    logger.info("Incoming call (SID: %s)", call_sid)
 
     handler = CallHandler(db)
     call_log = await handler.handle_inbound_call(
@@ -202,7 +202,7 @@ async def handle_incoming_sms(
     if not sender or not body:
         return Response(content="<Response></Response>", media_type="application/xml")
 
-    logger.info("Incoming SMS from %s to %s (%d chars)", _mask_phone(sender), to_number, len(body))
+    logger.info("Incoming SMS received (%d chars)", len(body))
 
     # Find the doctor this number belongs to
     # Match on twilio_phone_number first (exact match), then whatsapp/phone
@@ -241,7 +241,7 @@ async def handle_incoming_sms(
             receptionist = AIReceptionist(doctor, db)
             response_text = await receptionist.process_message(sender, body)
         except Exception as exc:
-            logger.error("AI receptionist error: %s", exc)
+            logger.error("AI receptionist error: %s", type(exc).__name__)
             response_text = f"Thank you for reaching out to {doctor.clinic_name or 'our clinic'}. We'll get back to you shortly."
     else:
         response_text = "Thank you for your message. We'll get back to you shortly."
@@ -291,8 +291,7 @@ async def handle_exotel_incoming_call(
     parsed = ExotelVoiceHandler.parse_incoming_webhook(form_data)
 
     logger.info(
-        "Exotel incoming call: %s → %s (SID: %s)",
-        _mask_phone(parsed["caller"]), parsed["called"], parsed["call_sid"],
+        "Exotel incoming call (SID: %s)", parsed["call_sid"],
     )
 
     handler = CallHandler(db)

@@ -321,7 +321,7 @@ async def twilio_diagnostics(key: str = ""):
         "call_webhook_url": f"{settings.BACKEND_BASE_URL}/api/v1/calls/incoming" if hasattr(settings, 'BACKEND_BASE_URL') else "https://patientplex-ai-g7ce.onrender.com/api/v1/calls/incoming",
         "free_llm_configured": bool(settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL),
         "free_llm_model": settings.FREE_LLM_MODEL if settings.FREE_LLM_API_KEY else None,
-        "claude_api_configured": bool(settings.CLAUDE_API_KEY),
+        "claude_api_configured": bool(settings.ANTHROPIC_API_KEY or settings.CLAUDE_API_KEY),
     }
 
     # Try Twilio API to check account
@@ -425,7 +425,7 @@ async def telephony_diagnostics(key: str = ""):
         "twilio_configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN),
         "free_llm_configured": bool(settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL),
         "free_llm_model": settings.FREE_LLM_MODEL if settings.FREE_LLM_API_KEY else None,
-        "claude_api_configured": bool(settings.CLAUDE_API_KEY),
+        "claude_api_configured": bool(settings.ANTHROPIC_API_KEY or settings.CLAUDE_API_KEY),
         "whatsapp_configured": bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID),
         "whatsapp_phone_number_id": settings.WHATSAPP_PHONE_NUMBER_ID or None,
         "whatsapp_api_url": settings.WHATSAPP_API_URL,
