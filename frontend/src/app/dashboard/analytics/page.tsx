@@ -158,7 +158,7 @@ export default function AnalyticsPage() {
         <KpiCard
           icon={<Target className="w-5 h-5" />}
           label="Cost per Enquiry"
-          value={costPerLead > 0 ? `₹${fmt(costPerLead)}` : "—"}
+          value={costPerLead !== null ? `₹${fmt(costPerLead)}` : "—"}
           color="cyan"
         />
         <KpiCard
