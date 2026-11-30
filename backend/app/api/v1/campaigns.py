@@ -45,6 +45,39 @@ def _meta_token(doctor: Doctor) -> str | None:
     return decrypt_value(doctor.meta_ads_access_token) if doctor.meta_ads_access_token else None
 
 
+async def _sync_status(db: AsyncSession, doctor: Doctor) -> dict:
+    """Per-platform sync health (status, last success, last error category)."""
+    out = {}
+    for p in ad_sync.PLATFORMS:
+        state = await ad_sync.get_sync_state(db, doctor.id, p)
+        out[p] = ad_sync.describe_state(doctor, p, state)
+    return out
+
+
+def _overview_sync_fields(campaigns, sync_status: dict) -> dict:
+    """Truthful time scope for the aggregated campaign counters.
+
+    Counters on provider-synced campaigns are the provider's last-30-day
+    window as of each platform's last successful sync (not lifetime totals);
+    local drafts that were never published carry zeros.
+    """
+    synced = [c.last_synced_at for c in campaigns if c.last_synced_at]
+    return {
+        # Kept as "lifetime" for the analytics page contract; see metrics_windows
+        # for the provider window the synced counters actually cover.
+        "scope": "lifetime",
+        "last_synced_at": max(synced).isoformat() if synced else None,
+        "metrics_windows": {
+            p: {"since": st.get("metrics_since"), "until": st.get("metrics_until"), "timezone": st.get("timezone")}
+            for p, st in sync_status.items() if st.get("metrics_since")
+        },
+        "sync_status": {
+            p: {k: st.get(k) for k in ("status", "last_successful_sync", "last_error_category", "needs_reconnect")}
+            for p, st in sync_status.items()
+        },
+    }
+
+
 def _sync_failed(result: dict) -> HTTPException:
     status_code = {
         ad_sync.NOT_CONFIGURED: 503,
@@ -244,13 +277,10 @@ async def list_campaigns(
 
     # Per-platform sync health so the UI can tell empty / stale / failed /
     # expired / disabled apart instead of showing zeros.
-    sync_status = {}
-    for p in ad_sync.PLATFORMS:
-        state = await ad_sync.get_sync_state(db, doctor.id, p)
-        sync_status[p] = ad_sync.describe_state(doctor, p, state)
+    sync_status = await _sync_status(db, doctor)
 
     return {
-        "campaigns": [_serialize_campaign(c) for c in campaigns],
+        "campaigns": [_serialize_campaign(c, sync_status=sync_status) for c in campaigns],
         "count": len(campaigns),
         "ads_enabled": settings.ADS_ENABLED,
         "sync_status": sync_status,
@@ -265,7 +295,7 @@ async def get_campaign(
 ):
     """Get detailed campaign info including ad copy and performance metrics."""
     campaign = await _get_campaign(campaign_id, doctor.id, db)
-    return _serialize_campaign(campaign, detailed=True)
+    return _serialize_campaign(campaign, detailed=True, sync_status=await _sync_status(db, doctor))
 
 
 @router.put("/{campaign_id}/pause", dependencies=ADS_WRITE)
@@ -630,9 +660,9 @@ async def campaign_overview(
     cost_per_patient = round(total_spend / total_conversions, 2) if total_conversions else None
 
     return {
-        # Campaign counters are cumulative per campaign (no per-day rows), so
-        # these totals are all-time and cannot be filtered by a date range.
-        "scope": "lifetime",
+        # Counters are stored per campaign without per-day rows, so they
+        # cannot be filtered by a date range; see _overview_sync_fields.
+        **_overview_sync_fields(campaigns, await _sync_status(db, doctor)),
         "total_campaigns": len(campaigns),
         "active_campaigns": active_count,
         "total_spend": total_spend,
@@ -677,6 +707,7 @@ async def campaign_overview_live(
         "avg_ctr": round(total_clicks / total_impressions * 100, 2) if total_impressions else 0,
         "cost_per_conversion": round(total_spend / total_conversions, 2) if total_conversions else 0,
         "cost_per_patient": cost_per_patient,
+        **_overview_sync_fields(campaigns, await _sync_status(db, doctor)),
         "refreshed_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -887,7 +918,7 @@ def _ai_campaign_decision(
         }
 
 
-def _serialize_campaign(c: Campaign, detailed: bool = False) -> dict:
+def _serialize_campaign(c: Campaign, detailed: bool = False, sync_status: dict | None = None) -> dict:
     data = {
         "id": str(c.id),
         "platform": c.platform.value,
@@ -905,6 +936,9 @@ def _serialize_campaign(c: Campaign, detailed: bool = False) -> dict:
         "ctr": c.ctr,
         "created_at": c.created_at.isoformat(),
         "last_synced_at": c.last_synced_at.isoformat() if c.last_synced_at else None,
+        # Category of the platform's most recent failed sync/check (None if the
+        # last attempt succeeded or the platform is not synced).
+        "last_sync_error_category": ((sync_status or {}).get(c.platform.value) or {}).get("last_error_category"),
         "platform_campaign_id": c.platform_campaign_id,
     }
     if detailed:

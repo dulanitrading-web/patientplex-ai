@@ -513,3 +513,30 @@ async def test_no_fabricated_metrics_or_badges(client, db_session):
 
     stats = (await client.get(f"{API}/campaigns/overview/stats", headers=headers)).json()
     assert "estimated_revenue" not in stats and "roi_percent" not in stats
+
+
+@pytest.mark.asyncio
+async def test_list_and_overview_expose_real_sync_time_and_error_category(client, db_session, monkeypatch):
+    headers, doctor = await _clinic(client, db_session, "ovw",
+                                    google={"refresh_token": "rt-OV", "customer_id": "1112223334"})
+    _install(monkeypatch, google_handler())
+    assert (await client.post(f"{API}/integrations/google-ads/import-campaigns", headers=headers)).status_code == 200
+
+    for path in ("overview/stats", "overview/live"):
+        body = (await client.get(f"{API}/campaigns/{path}", headers=headers)).json()
+        assert body["scope"] == "lifetime"
+        assert body["last_synced_at"] is not None
+        assert body["metrics_windows"]["GOOGLE"]["timezone"] == "Asia/Kolkata"
+        assert body["sync_status"]["GOOGLE"]["status"] == "connected"
+        assert "estimated_revenue" not in body and "roi_percent" not in body
+
+    listing = (await client.get(f"{API}/campaigns/", headers=headers)).json()
+    assert all(c["last_synced_at"] and c["last_sync_error_category"] is None for c in listing["campaigns"])
+
+    _install(monkeypatch, google_handler(search_status=500))
+    assert (await client.post(f"{API}/integrations/google-ads/resync-all", headers=headers)).status_code == 502
+    listing = (await client.get(f"{API}/campaigns/", headers=headers)).json()
+    assert {c["last_sync_error_category"] for c in listing["campaigns"]} == {"upstream"}
+    assert all(c["last_synced_at"] for c in listing["campaigns"])  # previous real sync time kept
+    live = (await client.get(f"{API}/campaigns/overview/live", headers=headers)).json()
+    assert live["sync_status"]["GOOGLE"]["last_error_category"] == "upstream"
