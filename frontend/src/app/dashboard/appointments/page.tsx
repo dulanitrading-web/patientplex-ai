@@ -6,7 +6,7 @@ import {
   ArrowLeft, Calendar, CheckCircle2, Clock, XCircle, User, Plus,
   Loader2, Filter, Phone, X, Stethoscope, LayoutGrid, List, IndianRupee, Download,
 } from "lucide-react";
-import { getAppointments, updateAppointmentStatus, getAppointmentStats, bookAppointment, getClinicStaff, getMe, sendFeedbackRequest } from "@/lib/api";
+import { getAppointments, updateAppointmentStatus, getAppointmentStats, bookAppointment, getClinicStaff, getMe, sendFeedbackRequest, retryCalendarSync } from "@/lib/api";
 import { MessageCircle as MessageCircleIcon } from "lucide-react";
 import CalendarView from "@/components/ui/CalendarView";
 import WalkInQueue from "@/components/ui/WalkInQueue";
@@ -24,15 +24,35 @@ interface Appointment {
   reminder_2h_sent: boolean;
   notes: string | null;
   created_at: string;
+  staff_id?: string | null;
+  staff_name?: string | null;
+  practitioner?: string | null;
+  calendar_sync_status?: string | null;
 }
 
+const CALENDAR_SYNC_FAILED = ["failed", "delete_failed"];
+
 interface Stats {
+  period_days: number;
+  period_start: string;
+  period_end: string;
+  timezone: string;
   total_booked: number;
   attended: number;
   no_show: number;
   cancelled: number;
   upcoming: number;
-  attendance_rate: number;
+  attendance_rate: number | null;
+  total_revenue: number;
+  revenue_available: boolean;
+  attended_without_revenue: number;
+}
+
+const STATS_DAYS = 30;
+
+/** Today's date (YYYY-MM-DD) in the browser's local timezone, not UTC. */
+function localToday(): string {
+  return new Date().toLocaleDateString("en-CA");
 }
 
 const STATUS_OPTIONS = ["ALL", "CONFIRMED", "REMINDED", "ATTENDED", "NO_SHOW", "CANCELLED"];
@@ -41,6 +61,8 @@ const SOURCE_OPTIONS = ["Google Ads", "WhatsApp", "Walk-in", "Phone Call", "Refe
 export default function AppointmentsPage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [statsError, setStatsError] = useState(false);
+  const [listError, setListError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("ALL");
   const [updating, setUpdating] = useState<string | null>(null);
@@ -65,11 +87,13 @@ export default function AppointmentsPage() {
   }>>([]);
   const [practitionerId, setPractitionerId] = useState("");
   const [staffLoadFailed, setStaffLoadFailed] = useState(false);
+  const [bookingError, setBookingError] = useState("");
+  const [syncing, setSyncing] = useState<string | null>(null);
   const [form, setForm] = useState({
     patient_name: "",
     patient_phone: "",
     treatment: "",
-    date: new Date().toISOString().split("T")[0],
+    date: localToday(),
     time: "10:00",
     source: "Walk-in",
     notes: "",
@@ -101,10 +125,13 @@ export default function AppointmentsPage() {
       if (filter !== "ALL") params.status = filter;
       const [apptData, statsData] = await Promise.allSettled([
         getAppointments(params),
-        getAppointmentStats(30),
+        getAppointmentStats(STATS_DAYS),
       ]);
-      if (apptData.status === "fulfilled") setAppointments(apptData.value.appointments || []);
-      if (statsData.status === "fulfilled") setStats(statsData.value);
+      // A failed request clears its section rather than leaving stale numbers.
+      setAppointments(apptData.status === "fulfilled" ? apptData.value.appointments || [] : []);
+      setListError(apptData.status === "rejected");
+      setStats(statsData.status === "fulfilled" ? statsData.value : null);
+      setStatsError(statsData.status === "rejected");
     } finally {
       setLoading(false);
     }
@@ -113,17 +140,39 @@ export default function AppointmentsPage() {
   async function handleBook() {
     if (!form.patient_name.trim() || !form.patient_phone.trim() || !form.treatment) return;
     setBooking(true);
+    setBookingError("");
     try {
       await bookAppointment({ ...form, staff_id: practitionerId || undefined });
       setPractitionerId("");
       setShowBooking(false);
-      setForm({ patient_name: "", patient_phone: "", treatment: services[0] || "", date: new Date().toISOString().split("T")[0], time: "10:00", source: "Walk-in", notes: "" });
+      setForm({ patient_name: "", patient_phone: "", treatment: services[0] || "", date: localToday(), time: "10:00", source: "Walk-in", notes: "" });
       await load();
     } catch (err) {
-      console.error("Booking failed:", err);
+      // e.g. 409 "already has an overlapping appointment", 400 outside hours / on leave
+      setBookingError(err instanceof Error ? err.message : "Booking failed. Please try again.");
     } finally {
       setBooking(false);
     }
+  }
+
+  async function retrySync(id: string) {
+    setSyncing(id);
+    try {
+      await retryCalendarSync(id);
+      await load();
+    } catch {
+      /* status stays visible as failed */
+    } finally {
+      setSyncing(null);
+    }
+  }
+
+  function eligiblePractitioners() {
+    const treatment = form.treatment.trim().toLowerCase();
+    const active = practitioners.filter((p) => p.is_active);
+    // Same rule as the server: clinicians who list the treatment, else generalists.
+    const specialists = active.filter((p) => p.services.some((s) => s.trim().toLowerCase() === treatment));
+    return specialists.length > 0 ? specialists : active.filter((p) => p.services.length === 0);
   }
 
   async function markStatus(id: string, status: string, options?: { revenue_amount?: number; treatment_done?: string }) {
@@ -150,7 +199,7 @@ export default function AppointmentsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `appointments_${new Date().toISOString().split("T")[0]}.csv`;
+    a.download = `appointments_${localToday()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -267,10 +316,8 @@ export default function AppointmentsPage() {
                 onChange={(event) => setPractitionerId(event.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
               >
-                <option value="">Assign later</option>
-                {practitioners.filter((practitioner) => practitioner.is_active && practitioner.services.some(
-                  (service) => service.trim().toLowerCase() === form.treatment.trim().toLowerCase()
-                )).map((practitioner) => (
+                <option value="">Any available (auto-assign)</option>
+                {eligiblePractitioners().map((practitioner) => (
                   <option key={practitioner.id} value={practitioner.id}>{practitioner.full_name}</option>
                 ))}
               </select>
@@ -305,6 +352,9 @@ export default function AppointmentsPage() {
               </select>
             </div>
           </div>
+          {bookingError && (
+            <p role="alert" className="mt-3 text-sm text-red-600">{bookingError}</p>
+          )}
           <div className="flex justify-end mt-4">
             <button
               onClick={handleBook}
@@ -319,13 +369,42 @@ export default function AppointmentsPage() {
       )}
 
       {/* Stats Row */}
-      {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          <StatCard label="Total" value={stats.total_booked} />
-          <StatCard label="Attended" value={stats.attended} color="text-emerald-600" />
-          <StatCard label="No-Show" value={stats.no_show} color="text-red-600" />
-          <StatCard label="Cancelled" value={stats.cancelled} color="text-slate-500" />
-          <StatCard label="Rate" value={`${stats.attendance_rate}%`} color="text-cyan-600" />
+      {(statsError || listError) && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <XCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">
+            Could not load {statsError && listError ? "appointment stats or the appointment list" : statsError ? "appointment stats" : "the appointment list"}. Figures show “—” until they load.
+          </span>
+          <button onClick={() => load()} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
+      {(stats || statsError) && (
+        <div>
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+            <StatCard label="Booked" value={stats ? stats.total_booked : "—"} />
+            <StatCard label="Attended" value={stats ? stats.attended : "—"} color="text-emerald-600" />
+            <StatCard label="No-Show" value={stats ? stats.no_show : "—"} color="text-red-600" />
+            <StatCard label="Cancelled" value={stats ? stats.cancelled : "—"} color="text-slate-500" />
+            <StatCard
+              label="Show rate"
+              value={stats && stats.attendance_rate !== null ? `${stats.attendance_rate}%` : "—"}
+              color="text-cyan-600"
+            />
+            <StatCard
+              label="Recorded revenue"
+              value={stats && stats.revenue_available ? `₹${Math.round(stats.total_revenue).toLocaleString("en-IN")}` : "—"}
+              color="text-emerald-600"
+            />
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1.5">
+            {stats
+              ? `Appointments dated ${stats.period_start} → ${stats.period_end} (${stats.timezone}) · ${stats.upcoming} confirmed from today onward.` +
+                (stats.attended_without_revenue > 0
+                  ? ` Revenue missing for ${stats.attended_without_revenue} attended visit${stats.attended_without_revenue !== 1 ? "s" : ""}.`
+                  : "") +
+                (stats.attendance_rate === null ? " Show rate needs at least one attended or no-show visit." : "")
+              : `Last ${STATS_DAYS} days`}
+          </p>
         </div>
       )}
 
@@ -387,7 +466,12 @@ export default function AppointmentsPage() {
                   </div>
                   <div>
                     <div className="font-medium text-slate-900">{a.patient_name}</div>
-                    <div className="text-sm text-slate-500">{a.treatment}</div>
+                    <div className="text-sm text-slate-500">
+                      {a.treatment}
+                      {(a.practitioner || a.staff_name) && (
+                        <span className="text-slate-400"> · {a.practitioner || a.staff_name}</span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2 text-xs text-slate-400 mt-1">
                       <Calendar className="w-3 h-3" /> {a.date}
                       <Clock className="w-3 h-3 ml-1" /> {a.time}
@@ -400,6 +484,19 @@ export default function AppointmentsPage() {
                       {a.reminder_24h_sent && <span className="text-[10px] text-slate-400">24h ✓</span>}
                       {a.reminder_2h_sent && <span className="text-[10px] text-slate-400">2h ✓</span>}
                       {a.notes && <span className="text-[10px] text-slate-400">📝 {a.notes}</span>}
+                      {a.calendar_sync_status === "synced" && (
+                        <span className="text-[10px] text-slate-400">Calendar ✓</span>
+                      )}
+                      {a.calendar_sync_status && CALENDAR_SYNC_FAILED.includes(a.calendar_sync_status) && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); retrySync(a.id); }}
+                          disabled={syncing === a.id}
+                          className="text-[10px] font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-1.5 py-0.5 rounded disabled:opacity-50"
+                          title="Google Calendar sync failed — the appointment is saved. Click to retry."
+                        >
+                          {syncing === a.id ? "Retrying…" : a.calendar_sync_status === "delete_failed" ? "Calendar removal failed · Retry" : "Calendar sync failed · Retry"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -30,9 +30,24 @@ interface Campaign {
   cpc: number;
   ctr: number;
   created_at: string;
+  last_synced_at?: string | null;
   keywords?: string[];
   negative_keywords?: string[];
+  error_message?: string | null;
 }
+
+interface PlatformSyncStatus {
+  status: string;
+  detail: string;
+  last_successful_sync: string | null;
+  needs_reconnect?: boolean;
+  metrics_since?: string | null;
+  metrics_until?: string | null;
+  timezone?: string | null;
+}
+
+// Sync states that mean the numbers shown may be missing or out of date.
+const SYNC_PROBLEM_STATES = ["expired", "permission", "account_selection", "upstream_error", "stale", "unverified"];
 
 interface HealthIssue { severity: string; issue: string; action: string }
 interface ActionItem { priority: number; action: string; category: string; severity: string }
@@ -64,33 +79,27 @@ export default function CampaignsPage() {
   const [campaignDetails, setCampaignDetails] = useState<Record<string, Campaign>>({});
   const [platformFilter, setPlatformFilter] = useState<string>("ALL");
 
-  const [fetchState, setFetchState] = useState<"idle" | "loaded" | "error" | "disabled">("idle");
+  const [fetchState, setFetchState] = useState<"idle" | "loaded" | "error">("idle");
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [lastSync, setLastSync] = useState<string | null>(null);
+  // null = unknown (old backend); false = ADS_ENABLED off (listing still works)
+  const [adsEnabled, setAdsEnabled] = useState<boolean | null>(null);
+  const [syncStatus, setSyncStatus] = useState<Record<string, PlatformSyncStatus>>({});
 
   const loadCampaigns = useCallback(async () => {
     try {
       const data = await getCampaigns();
-      setCampaigns(data.campaigns || []);
+      if (!data || typeof data !== "object") throw new Error("Invalid response from server");
+      // A successful response with no campaigns is EMPTY, not an error.
+      setCampaigns(Array.isArray(data.campaigns) ? data.campaigns : []);
+      setAdsEnabled(typeof data.ads_enabled === "boolean" ? data.ads_enabled : null);
+      setSyncStatus(data.sync_status && typeof data.sync_status === "object" ? data.sync_status : {});
       setFetchState("loaded");
       setFetchError(null);
-      setLastSync(data.last_sync || new Date().toISOString());
-    } catch (err: any) {
-      // Distinguish disabled (ADS_ENABLED=false → 404) from actual failures.
-      // ApiError has .status directly on the error object, not on .response
-      const status = err?.status || err?.response?.status;
-      if (status === 404 || status === 403) {
-        setFetchState("disabled");
-        setFetchError("Campaign management is not enabled for this account.");
-      } else {
-        setFetchState("error");
-        setFetchError(
-          err?.response?.data?.detail ||
-          err?.message ||
-          "Failed to load campaigns. Please try again."
-        );
-      }
-      setCampaigns([]);
+    } catch (err: unknown) {
+      // A failed request is NOT an empty clinic: surface it, keep any
+      // previously loaded campaigns rather than faking an empty list.
+      setFetchState("error");
+      setFetchError(err instanceof Error && err.message ? err.message : "Failed to load campaigns. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -236,13 +245,47 @@ export default function CampaignsPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-slate-900">Campaigns</h1>
-        <a
-          href="/dashboard/campaigns/new"
-          className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium transition-colors inline-block"
-        >
-          + Launch New
-        </a>
+        {adsEnabled !== false && (
+          <a
+            href="/dashboard/campaigns/new"
+            className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium transition-colors inline-block"
+          >
+            + Launch New
+          </a>
+        )}
       </div>
+
+      {/* ── Ads disabled on server (distinct from empty / error) ── */}
+      {fetchState === "loaded" && adsEnabled === false && (
+        <div className="bg-amber-50 rounded-xl p-4 border border-amber-200 flex items-start gap-3">
+          <WifiOff className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5" />
+          <p className="text-sm text-amber-800">
+            Ad integrations are turned off on this server. Campaigns already synced are shown below;
+            syncing, publishing and budget changes are unavailable.
+          </p>
+        </div>
+      )}
+
+      {/* ── Per-platform sync problems: the numbers below may be missing or old ── */}
+      {fetchState === "loaded" && Object.entries(syncStatus)
+        .filter(([, s]) => SYNC_PROBLEM_STATES.includes(s.status))
+        .map(([platform, s]) => (
+          <div key={platform} role="status" className="bg-red-50 rounded-xl p-4 border border-red-200 flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+            <div className="text-sm text-red-800">
+              <p className="font-medium">{s.detail}</p>
+              <p className="text-xs mt-1">
+                {s.last_successful_sync
+                  ? `Figures below are from the last successful sync on ${new Date(s.last_successful_sync).toLocaleString("en-IN")}.`
+                  : "No successful sync yet — figures below were not fetched from the ad platform."}
+                {" "}
+                <a href="/dashboard/settings" className="underline">
+                  {s.needs_reconnect ? "Reconnect in Settings" : "Open Settings"}
+                </a>
+              </p>
+            </div>
+          </div>
+        ))}
 
       {/* ── AI Intelligence Panel ── */}
       {intelligence && (
@@ -372,10 +415,20 @@ export default function CampaignsPage() {
         </div>
       )}
 
-      {/* ── Last Sync indicator ── */}
-      {lastSync && fetchState === "loaded" && (
-        <div className="text-xs text-slate-400">
-          Last synced: {new Date(lastSync).toLocaleString("en-IN")}
+      {/* ── Last successful sync per platform (from the server, never "now") ── */}
+      {fetchState === "loaded" && Object.entries(syncStatus).some(([, s]) => s.last_successful_sync) && (
+        <div className="text-xs text-slate-500 space-y-0.5">
+          {Object.entries(syncStatus)
+            .filter(([, s]) => s.last_successful_sync)
+            .map(([platform, s]) => (
+              <div key={platform}>
+                {platform === "GOOGLE" ? "Google Ads" : platform === "META" ? "Meta Ads" : platform}: last synced{" "}
+                {new Date(s.last_successful_sync as string).toLocaleString("en-IN")}
+                {s.metrics_since && s.metrics_until
+                  ? ` · metrics ${s.metrics_since} to ${s.metrics_until}${s.timezone ? ` (${s.timezone})` : ""}`
+                  : ""}
+              </div>
+            ))}
         </div>
       )}
 
@@ -392,24 +445,23 @@ export default function CampaignsPage() {
             Retry
           </button>
         </div>
-      ) : fetchState === "disabled" ? (
-        <div className="bg-white rounded-xl p-8 border border-amber-200 text-center">
-          <WifiOff className="w-12 h-12 text-amber-400 mx-auto mb-3" />
-          <h2 className="text-lg font-semibold text-slate-900 mb-1">Campaigns are disabled</h2>
-          <p className="text-amber-600 text-sm mb-4">{fetchError}</p>
-          <p className="text-slate-500 text-xs">Contact support or check your account settings to enable campaign management.</p>
-        </div>
       ) : campaigns.length === 0 ? (
         <div className="bg-white rounded-xl p-8 border border-slate-200 text-center">
           <AlertCircle className="w-12 h-12 text-slate-400 mx-auto mb-3" />
           <h2 className="text-lg font-semibold text-slate-900 mb-1">No campaigns yet</h2>
-          <p className="text-slate-500 text-sm mb-4">Launch your first AI-powered campaigns across Google, Meta, and more.</p>
-          <a
-            href="/dashboard/campaigns/new"
-            className="inline-block px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium transition-colors"
-          >
-            Create Your First Campaign
-          </a>
+          <p className="text-slate-500 text-sm mb-4">
+            {Object.values(syncStatus).some((s) => s.status === "empty")
+              ? "Your connected ad account has no campaigns."
+              : "Launch your first AI-powered campaigns, or connect and import an existing ad account in Settings."}
+          </p>
+          {adsEnabled !== false && (
+            <a
+              href="/dashboard/campaigns/new"
+              className="inline-block px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium transition-colors"
+            >
+              Create Your First Campaign
+            </a>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -434,11 +486,11 @@ export default function CampaignsPage() {
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${sc.cls}`}>
                           {sc.icon} {c.status}
                         </span>
-                        <span className="text-xs text-slate-500">{c.platform} · {c.campaign_type}</span>
+                        <span className="text-xs text-slate-500">{c.platform} · {c.campaign_type}{c.last_synced_at ? ` · synced ${new Date(c.last_synced_at).toLocaleString("en-IN")}` : " · not synced from the ad platform"}</span>
                       </div>
                     </div>
                     <div className="flex gap-2">
-                      {c.status === "ACTIVE" && (
+                      {adsEnabled !== false && c.status === "ACTIVE" && (
                         <button
                           onClick={() => handlePause(c.id)}
                           disabled={actionLoading === c.id}
@@ -447,7 +499,7 @@ export default function CampaignsPage() {
                           {actionLoading === c.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Pause className="w-4 h-4" />} Pause
                         </button>
                       )}
-                      {c.status === "PAUSED" && (
+                      {adsEnabled !== false && c.status === "PAUSED" && (
                         <button
                           onClick={() => handleResume(c.id)}
                           disabled={actionLoading === c.id}
@@ -474,7 +526,7 @@ export default function CampaignsPage() {
                         <div className="flex items-center gap-1 text-slate-500 text-xs mb-0.5">
                           <IndianRupee className="w-3.5 h-3.5" /> Budget
                         </div>
-                        {editingBudget !== c.id && (
+                        {adsEnabled !== false && editingBudget !== c.id && (
                           <button onClick={() => { setEditingBudget(c.id); setBudgetValue(String(c.daily_budget || "")); }}
                             className="text-slate-400 hover:text-slate-600">
                             <Pencil className="w-3 h-3" />
@@ -572,20 +624,39 @@ export default function CampaignsPage() {
                       </div>
                     )}
 
-                    {/* Quick Metrics */}
+                    {/* Sync status (from campaign detail) */}
+                    {detail && (
+                      detail.error_message ? (
+                        <div className="flex items-start gap-2 p-2.5 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700">
+                          <AlertCircle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+                          <span>
+                            Last sync failed: {detail.error_message}
+                            {detail.last_synced_at ? ` · figures are as of ${new Date(detail.last_synced_at).toLocaleString("en-IN")}` : ""}
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500">
+                          {detail.last_synced_at
+                            ? `Figures as of ${new Date(detail.last_synced_at).toLocaleString("en-IN")} (last ad-platform sync)`
+                            : "Not synced from the ad platform yet — figures may be empty."}
+                        </p>
+                      )
+                    )}
+
+                    {/* Quick Metrics — all reported by the ad platform */}
                     {c.conversions > 0 && c.spend > 0 && (
                       <div className="grid grid-cols-3 gap-3">
                         <div className="bg-white rounded-lg p-2.5 border border-slate-200 text-center">
-                          <div className="text-xs text-slate-500">Cost/Lead</div>
+                          <div className="text-xs text-slate-500">Cost / ad conversion</div>
                           <div className="font-bold text-sm text-slate-900">₹{fmt(Math.round(c.spend / c.conversions))}</div>
                         </div>
                         <div className="bg-white rounded-lg p-2.5 border border-slate-200 text-center">
-                          <div className="text-xs text-slate-500">Conversions</div>
+                          <div className="text-xs text-slate-500">Ad-platform conversions</div>
                           <div className="font-bold text-sm text-emerald-600">{c.conversions}</div>
                         </div>
                         <div className="bg-white rounded-lg p-2.5 border border-slate-200 text-center">
                           <div className="text-xs text-slate-500">Avg CPC</div>
-                          <div className="font-bold text-sm text-slate-900">₹{c.cpc > 0 ? c.cpc.toFixed(0) : "—"}</div>
+                          <div className="font-bold text-sm text-slate-900">{c.cpc > 0 ? `₹${c.cpc.toFixed(0)}` : "—"}</div>
                         </div>
                       </div>
                     )}

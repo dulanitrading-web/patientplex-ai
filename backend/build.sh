@@ -17,8 +17,11 @@ sync_url = db_url.replace('postgresql+asyncpg://', 'postgresql://').replace('asy
 
 import psycopg2
 conn = psycopg2.connect(sync_url)
-conn.autocommit = True
+conn.autocommit = False
 cur = conn.cursor()
+# Serialize migration runners and fail rather than block indefinitely.
+cur.execute("SET LOCAL lock_timeout = '30s'")
+cur.execute("SELECT pg_advisory_xact_lock(1885434996, 1)")
 
 # Add new columns to doctors table
 columns = [
@@ -135,6 +138,90 @@ for idx_name, table, cols in indexes:
     cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({cols})')
     print(f'  ✓ index {idx_name} — OK')
 
+# Migration 010: Outbound WhatsApp delivery tracking
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS message_deliveries (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        doctor_id UUID NOT NULL REFERENCES doctors(id),
+        appointment_id UUID REFERENCES appointments(id) ON DELETE SET NULL,
+        conversation_id UUID REFERENCES conversations(id) ON DELETE SET NULL,
+        channel VARCHAR(20) NOT NULL DEFAULT 'whatsapp',
+        purpose VARCHAR(40) NOT NULL,
+        provider_message_id VARCHAR(128) UNIQUE,
+        recipient_last4 VARCHAR(4),
+        status VARCHAR(20) NOT NULL,
+        error_category VARCHAR(40),
+        error_code INTEGER,
+        error_detail VARCHAR(255),
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+for idx_name, cols in [
+    ('ix_message_deliveries_doctor_id', 'doctor_id'),
+    ('ix_message_deliveries_doctor_status', 'doctor_id, status'),
+    ('ix_message_deliveries_appointment_purpose', 'appointment_id, purpose'),
+]:
+    cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON message_deliveries ({cols})')
+print('  ✓ message_deliveries table — OK')
+
+# Migration 011: Ad platform sync state + provider campaign de-duplication
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS ad_platform_syncs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        doctor_id UUID NOT NULL REFERENCES doctors(id),
+        platform VARCHAR(20) NOT NULL,
+        account_id VARCHAR(64),
+        account_name VARCHAR(255),
+        currency VARCHAR(8),
+        timezone VARCHAR(64),
+        last_check_at TIMESTAMPTZ,
+        last_check_ok BOOLEAN,
+        last_sync_attempt_at TIMESTAMPTZ,
+        last_successful_sync TIMESTAMPTZ,
+        last_sync_campaign_count INTEGER,
+        metrics_since VARCHAR(10),
+        metrics_until VARCHAR(10),
+        last_error_category VARCHAR(40),
+        last_error_detail VARCHAR(255),
+        last_error_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        CONSTRAINT uq_ad_platform_syncs_doctor_platform UNIQUE (doctor_id, platform)
+    );
+""")
+cur.execute('CREATE INDEX IF NOT EXISTS ix_ad_platform_syncs_doctor_id ON ad_platform_syncs (doctor_id)')
+print('  ✓ ad_platform_syncs table — OK')
+
+# Unique provider campaign per clinic. Never deletes data: if legacy duplicate
+# rows exist the index is skipped (the app upserts on the provider id anyway).
+cur.execute("""
+    SELECT COUNT(*) FROM (
+        SELECT 1 FROM campaigns
+        WHERE platform_campaign_id IS NOT NULL
+        GROUP BY doctor_id, platform, platform_campaign_id
+        HAVING COUNT(*) > 1
+    ) d
+""")
+dupes = cur.fetchone()[0]
+if dupes:
+    print(f'  ! campaigns: {dupes} duplicated provider campaign ids; unique index skipped')
+else:
+    cur.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_campaigns_doctor_platform_provider_id '
+        'ON campaigns (doctor_id, platform, platform_campaign_id)'
+    )
+    print('  ✓ campaigns provider-id unique index — OK')
+
+# Migration 012: WhatsApp marketing consent + last automated outreach
+for col_sql in [
+    "ADD COLUMN IF NOT EXISTS whatsapp_opt_out BOOLEAN NOT NULL DEFAULT FALSE",
+    "ADD COLUMN IF NOT EXISTS opted_out_at TIMESTAMPTZ",
+    "ADD COLUMN IF NOT EXISTS last_outreach_at TIMESTAMPTZ",
+]:
+    cur.execute(f"ALTER TABLE patients {col_sql}")
+print('  ✓ patients consent/outreach columns — OK')
+
 cur.execute("""
     SELECT a.atttypid = 'staff_role_enum'::regtype
     FROM pg_attribute a
@@ -145,6 +232,35 @@ if cur.fetchone() != (True,):
     sys.exit('clinic_staff.role must use staff_role_enum')
 print('  ✓ clinic_staff.role schema verified')
 
+# Migration 013: Per-clinician scheduling
+cur.execute('ALTER TABLE clinic_staff ADD COLUMN IF NOT EXISTS time_off JSONB')
+print('  ✓ clinic_staff.time_off — OK')
+cur.execute('ALTER TABLE appointments ADD COLUMN IF NOT EXISTS calendar_sync_status VARCHAR(20)')
+print('  ✓ appointments.calendar_sync_status — OK')
+# One active booking per clinician per start time. Existing duplicates would make
+# CREATE UNIQUE INDEX fail the deploy, so report them and skip until resolved.
+cur.execute("""
+    SELECT COUNT(*) FROM (
+        SELECT 1 FROM appointments
+        WHERE staff_id IS NOT NULL AND status IN ('CONFIRMED', 'REMINDED')
+        GROUP BY staff_id, appointment_date, appointment_time
+        HAVING COUNT(*) > 1
+    ) dupes
+""")
+duplicate_slots = cur.fetchone()[0]
+if duplicate_slots:
+    print(f'  ! WARNING: {duplicate_slots} clinician slot(s) are double-booked; '
+          'uq_appointments_staff_active_slot NOT created. Reschedule or cancel the '
+          'duplicates and redeploy.')
+else:
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_appointments_staff_active_slot
+        ON appointments (staff_id, appointment_date, appointment_time)
+        WHERE staff_id IS NOT NULL AND status IN ('CONFIRMED', 'REMINDED')
+    """)
+    print('  ✓ index uq_appointments_staff_active_slot — OK')
+
+conn.commit()
 cur.close()
 conn.close()
 print('Database migrations complete!')

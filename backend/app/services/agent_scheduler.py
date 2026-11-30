@@ -15,15 +15,22 @@ TIMEZONE = "Asia/Kolkata"
 
 async def _run_scheduled_agent(agent_name: str):
     """Execute a scheduled agent run."""
-    logger.info(f"[Scheduler] Firing agent: {agent_name}")
+    from app.core.job_lock import job_lock
+
+    logger.info("[Scheduler] Firing agent: %s", agent_name)
     try:
-        agent = get_agent(agent_name)
-        result = await agent.execute(triggered_by="scheduler")
-        mode = result.get("result", {}).get("mode", "unknown")
-        logger.info(f"[Scheduler] {agent_name} completed (mode={mode})")
-        return result
+        async with job_lock(f"agent:{agent_name}") as acquired:
+            if not acquired:
+                logger.info("[Scheduler] %s already running elsewhere; skipped", agent_name)
+                return {"skipped": "already_running"}
+            agent = get_agent(agent_name)
+            result = await agent.execute(triggered_by="scheduler")
+            mode = (result or {}).get("result", {}).get("mode", "unknown")
+            logger.info("[Scheduler] %s completed (mode=%s)", agent_name, mode)
+            return result
     except Exception as e:
-        logger.error(f"[Scheduler] {agent_name} failed: {e}")
+        # Never propagate: the scheduler keeps firing future runs.
+        logger.error("[Scheduler] %s failed: %s", agent_name, type(e).__name__)
 
 
 def setup_agent_scheduler(scheduler):

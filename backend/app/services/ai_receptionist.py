@@ -19,11 +19,9 @@ import uuid
 from datetime import datetime, date as date_type, time as time_type, timedelta, timezone
 from enum import Enum
 
-import httpx
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.models.conversation import (
     Appointment,
     AppointmentStatus,
@@ -31,12 +29,17 @@ from app.models.conversation import (
     ConversationStatus,
 )
 from app.models.doctor import Doctor
+from app.services import ai
 from app.services.google_calendar import GoogleCalendarService
 from app.services.whatsapp import whatsapp_service
 
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "2.0.0"
+
+# Exact-message keywords (case-insensitive) for WhatsApp marketing consent.
+OPT_OUT_KEYWORDS = {"STOP", "UNSUBSCRIBE", "STOP ALL", "OPT OUT", "OPTOUT", "BAND KARO"}
+OPT_IN_KEYWORDS = {"START", "SUBSCRIBE", "UNSTOP"}
 
 
 # ─── Intent Classification ───────────────────────────────────────────────────
@@ -185,7 +188,11 @@ CLAUDE_TOOLS = [
                 "date": {
                     "type": "string",
                     "description": "Date to check in YYYY-MM-DD format. Use today's date if the patient says 'today', tomorrow's if they say 'tomorrow'.",
-                }
+                },
+                "treatment": {
+                    "type": "string",
+                    "description": "Treatment the patient wants (e.g. Braces, Smile Design), so slots come from the doctor who provides it.",
+                },
             },
             "required": ["date"],
         },
@@ -244,6 +251,14 @@ CLAUDE_TOOLS = [
 _CLAUDE_FALLBACK_MARKER = "__CLAUDE_API_UNAVAILABLE__"
 
 
+class HumanHandoffActive(Exception):
+    """The patient is being handled by clinic staff; the AI must not reply."""
+
+    def __init__(self, conversation_id):
+        super().__init__("conversation escalated to clinic staff")
+        self.conversation_id = conversation_id
+
+
 class AIReceptionist:
     """Manages a conversational booking flow between a patient and a doctor's AI.
 
@@ -267,7 +282,30 @@ class AIReceptionist:
         4. Calls Claude with conversation history + tools
         5. If Claude is down, uses rule-based fallback
         6. Returns the final response text
+
+        Raises HumanHandoffActive when the conversation has been handed to
+        clinic staff: the message is stored (and committed) for them and the
+        caller must not send any automatic reply.
         """
+        # Consent keywords are honoured even during a human handoff.
+        opt_reply = await self._handle_opt_keywords(patient_phone, incoming_message)
+        if opt_reply is not None:
+            return opt_reply
+
+        escalated = await self._find_escalated_conversation(patient_phone)
+        if escalated is not None:
+            escalated.messages = (escalated.messages or []) + [{
+                "role": "user",
+                "content": incoming_message,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "awaiting_staff": True,
+            }]
+            escalated.updated_at = datetime.now(timezone.utc)
+            await self.db.commit()
+            logger.info("Message stored for staff on escalated conversation %s; AI reply suppressed", escalated.id)
+            raise HumanHandoffActive(escalated.id)
+
+
         conversation = await self._get_or_create_conversation(patient_phone)
 
         # Classify intent and urgency
@@ -306,6 +344,7 @@ class AIReceptionist:
                 incoming_message, intent, is_urgent, conversation, patient_phone
             )
             total_usage["fallback"] = True
+            total_usage["source"] = "rule_based_template"
 
         # Save assistant response to conversation history with metadata
         conversation.messages = conversation.messages + [
@@ -407,6 +446,47 @@ class AIReceptionist:
             f"Batayein kaunsi treatment chahiye!"
         )
 
+    async def _find_escalated_conversation(self, patient_phone: str) -> Conversation | None:
+        """The patient's open human-handoff conversation, if any."""
+        return await self.db.scalar(
+            select(Conversation).where(
+                and_(
+                    Conversation.doctor_id == self.doctor.id,
+                    Conversation.patient_phone == patient_phone,
+                    Conversation.status == ConversationStatus.ESCALATED,
+                )
+            ).order_by(Conversation.updated_at.desc()).limit(1)
+        )
+
+    async def _handle_opt_keywords(self, patient_phone: str, message: str) -> str | None:
+        """Record a marketing opt-out (STOP) or opt-in (START) from the patient."""
+        keyword = message.strip().strip(".!").upper()
+        if keyword in OPT_OUT_KEYWORDS:
+            opt_out = True
+        elif keyword in OPT_IN_KEYWORDS:
+            opt_out = False
+        else:
+            return None
+
+        from app.services.patient_records import find_patient, upsert_patient
+
+        patient = await find_patient(self.db, self.doctor.id, patient_phone)
+        if patient is None and opt_out:
+            # Remember the choice even before the person is a known patient.
+            patient, _ = await upsert_patient(self.db, self.doctor.id, patient_phone, None, source="WhatsApp")
+        if patient is not None:
+            patient.whatsapp_opt_out = opt_out
+            patient.opted_out_at = datetime.now(timezone.utc) if opt_out else None
+        await self.db.commit()
+        logger.info("WhatsApp marketing %s recorded", "opt-out" if opt_out else "opt-in")
+        clinic = self.doctor.clinic_name or "the clinic"
+        if opt_out:
+            return (
+                f"You will no longer receive offers or reminders-to-rebook from {clinic}. "
+                f"Appointment messages you ask for will still reach you. Reply START to subscribe again."
+            )
+        return f"Thank you! You will again receive updates from {clinic}. Reply STOP anytime to opt out."
+
     async def _get_or_create_conversation(self, patient_phone: str) -> Conversation:
         """Find active conversation or create a new one."""
         result = await self.db.execute(
@@ -501,13 +581,12 @@ class AIReceptionist:
             if stop_reason == "tool_use":
                 # Process tool calls
                 tool_results = []
-                assistant_content = []
+                # Echo every block back unchanged: current Claude models return
+                # thinking blocks that must be preserved across tool-use turns.
+                assistant_content = list(content_blocks)
 
                 for block in content_blocks:
-                    if block["type"] == "text":
-                        assistant_content.append(block)
-                    elif block["type"] == "tool_use":
-                        assistant_content.append(block)
+                    if block.get("type") == "tool_use":
                         result = await self._execute_tool(
                             block["name"], block.get("input", {}),
                             conversation, patient_phone,
@@ -524,10 +603,17 @@ class AIReceptionist:
             else:
                 # Final text response
                 text_parts = [b["text"] for b in content_blocks if b.get("type") == "text"]
-                response_text = " ".join(text_parts) if text_parts else "How can I help you today?"
+                response_text = " ".join(text_parts).strip()
+                if not response_text:
+                    # No model text (e.g. max_tokens hit while thinking): use the
+                    # labelled rule-based path instead of inventing a reply.
+                    logger.warning("Receptionist model returned no text (stop_reason=%s)", stop_reason)
+                    return _CLAUDE_FALLBACK_MARKER, total_usage
+                total_usage["source"] = "ai"
                 return response_text, total_usage
 
-        return "I'd be happy to help you book an appointment. What treatment are you interested in?", total_usage
+        logger.warning("Receptionist tool loop exceeded %d iterations", max_iterations)
+        return _CLAUDE_FALLBACK_MARKER, total_usage
 
     async def _call_claude_api(self, system_prompt: str, messages: list[dict]) -> dict | None:
         """Make a request to an AI API — tries free LLM first, then Claude.
@@ -538,41 +624,31 @@ class AIReceptionist:
         3. None → triggers rule-based fallback
         """
         # Try free LLM first (Groq, Together, Ollama, etc.)
-        if settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL:
+        if ai.free_llm_configured():
             result = await self._call_free_llm(system_prompt, messages)
             if result is not None:
                 return result
-            logger.warning("Free LLM failed, falling through to Claude API")
+            logger.warning("Free LLM failed, falling through to Anthropic")
 
-        # Try Claude API
-        if not settings.CLAUDE_API_KEY:
-            logger.warning("No AI API key set (CLAUDE_API_KEY or FREE_LLM_API_KEY) — using fallback")
+        if not ai.anthropic_api_key():
+            logger.warning(
+                "No receptionist AI key set (FREE_LLM_API_KEY/FREE_LLM_BASE_URL or "
+                "ANTHROPIC_API_KEY/CLAUDE_API_KEY) — using rule-based fallback"
+            )
             return None
 
+        # Thinking counts toward max_tokens on current Claude models; reply
+        # length is constrained by the system prompt, not by this limit.
         payload = {
-            "model": "claude-sonnet-4-20250514",
-            "max_tokens": 300,
+            "max_tokens": 2048,
             "system": system_prompt,
             "tools": CLAUDE_TOOLS,
             "messages": messages,
         }
-
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(
-                    "https://api.anthropic.com/v1/messages",
-                    json=payload,
-                    headers={
-                        "x-api-key": settings.CLAUDE_API_KEY,
-                        "anthropic-version": "2023-06-01",
-                        "content-type": "application/json",
-                    },
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                return resp.json()
-        except httpx.HTTPError as exc:
-            logger.error("Claude API call failed: %s", exc)
+            return await ai.anthropic_messages(payload)
+        except ai.AIProviderError as exc:
+            logger.error("Anthropic receptionist call failed: kind=%s status=%s", exc.kind, exc.status_code)
             return None
 
     async def _call_free_llm(self, system_prompt: str, messages: list[dict]) -> dict | None:
@@ -611,30 +687,23 @@ class AIReceptionist:
                 },
             })
 
+        # Reasoning models (e.g. gpt-oss) spend part of this budget on reasoning.
         payload = {
-            "model": settings.FREE_LLM_MODEL,
             "messages": oai_messages,
-            "max_tokens": 400,
+            "max_tokens": 1024,
             "temperature": 0.7,
             "tools": oai_tools,
             "tool_choice": "auto",
         }
 
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(
-                    f"{settings.FREE_LLM_BASE_URL.rstrip('/')}/chat/completions",
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {settings.FREE_LLM_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await ai.openai_compatible_chat(payload)
+        except ai.AIProviderError as exc:
+            logger.error("Free LLM receptionist call failed: kind=%s status=%s", exc.kind, exc.status_code)
+            return None
 
-            choice = data.get("choices", [{}])[0]
+        try:
+            choice = (data.get("choices") or [{}])[0]
             message = choice.get("message", {})
             finish_reason = choice.get("finish_reason", "stop")
 
@@ -678,8 +747,8 @@ class AIReceptionist:
                     "output_tokens": usage.get("completion_tokens", 0),
                 },
             }
-        except Exception as exc:
-            logger.error("Free LLM API call failed: %s", exc)
+        except (AttributeError, IndexError, KeyError, TypeError) as exc:
+            logger.error("Free LLM returned an unusable response: %s", type(exc).__name__)
             return None
 
     async def _execute_tool(
@@ -702,8 +771,9 @@ class AIReceptionist:
             else:
                 return f"Unknown tool: {tool_name}"
         except Exception as exc:
-            logger.error("Tool execution failed (%s): %s", tool_name, exc)
-            return f"Tool error: {str(exc)}"
+            # Exception text can carry SQL parameters (patient data); log the class only.
+            logger.error("Tool execution failed (%s): %s", tool_name, type(exc).__name__)
+            return "Tool error: the action could not be completed. Offer to escalate to clinic staff."
 
     async def _handle_escalate_to_human(
         self, tool_input: dict, conversation: Conversation
@@ -711,8 +781,14 @@ class AIReceptionist:
         """Escalate the conversation to a human staff member."""
         reason = tool_input.get("reason", "Patient requested human assistance")
 
-        # Update conversation status
+        # Update conversation status and leave a note staff can see in the thread
         conversation.status = ConversationStatus.ESCALATED
+        conversation.messages = (conversation.messages or []) + [{
+            "role": "system",
+            "content": f"Handed to clinic staff: {reason}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "escalated",
+        }]
         await self.db.flush()
 
         # Notify the doctor via WhatsApp
@@ -729,12 +805,9 @@ class AIReceptionist:
                     message=notification_message,
                 )
             except Exception as exc:
-                logger.error("Failed to notify doctor about escalation: %s", exc)
+                logger.error("Failed to notify doctor about escalation: %s", type(exc).__name__)
 
-        logger.info(
-            "Conversation %s escalated to human. Reason: %s",
-            conversation.id, reason,
-        )
+        logger.info("Conversation %s escalated to clinic staff", conversation.id)
         return json.dumps({
             "escalated": True,
             "message": "Escalated to clinic staff. They will be notified immediately.",
@@ -747,9 +820,22 @@ class AIReceptionist:
             return "Please specify a date to check."
 
         try:
-            slots = await self.calendar_service.get_available_slots(
-                str(self.doctor.id), date_str, self.db
-            )
+            from app.services.scheduling import list_clinicians
+
+            if await list_clinicians(self.db, self.doctor.id):
+                # Multi-clinician clinic: only offer times when a clinician who
+                # provides the treatment is free (same rules the booking enforces).
+                from app.services.booking_engine import BookingEngine
+
+                availability = await BookingEngine(self.db).check_availability(
+                    self.doctor, date_str,
+                    treatment=tool_input.get("treatment") or conversation.treatment_interest,
+                )
+                slots = availability["slots"]
+            else:
+                slots = await self.calendar_service.get_available_slots(
+                    str(self.doctor.id), date_str, self.db
+                )
             self._available_slots = slots
             if not slots:
                 return json.dumps({
@@ -764,7 +850,7 @@ class AIReceptionist:
                 "count": len(slots),
             })
         except Exception as exc:
-            logger.error("Failed to fetch slots: %s", exc)
+            logger.error("Failed to fetch slots: %s", type(exc).__name__)
             # Trigger escalation instead of showing hardcoded fallback slots
             await self._handle_escalate_to_human(
                 {"reason": "Calendar service unavailable while checking slots"},
@@ -785,71 +871,50 @@ class AIReceptionist:
         slot_time = tool_input.get("slot_time", "10:00")
         slot_date = tool_input.get("slot_date", "")
 
-        # Update conversation
-        conversation.patient_name = patient_name
-        conversation.treatment_interest = treatment
-        conversation.status = ConversationStatus.BOOKED
-
-        # Parse time
         try:
-            hour, minute = map(int, slot_time.split(":"))
-            appt_time = datetime.strptime(f"{slot_date} {slot_time}", "%Y-%m-%d %H:%M")
+            datetime.strptime(f"{slot_date} {slot_time}", "%Y-%m-%d %H:%M")
         except (ValueError, AttributeError):
             return json.dumps({"success": False, "error": "Invalid date or time format"})
 
-        # Try to book on Google Calendar
-        google_event_id = None
-        try:
-            result = await self.calendar_service.book_slot(
-                str(self.doctor.id),
-                appt_time,
-                patient_name,
-                patient_phone,
-                treatment,
-                self.db,
-            )
-            google_event_id = result.get("event_id")
-        except Exception as exc:
-            logger.warning("Calendar booking failed (will create record anyway): %s", exc)
+        # Use the shared booking engine: it validates clinic hours, treatment
+        # and overlapping slots, commits the appointment, and only then sends
+        # the WhatsApp confirmation (tracked for delivery status).
+        from app.services.booking_engine import BookingEngine
 
-        # Create appointment record
-        from datetime import date as date_type, time as time_type
-
-        appointment = Appointment(
-            doctor_id=self.doctor.id,
-            conversation_id=conversation.id,
+        conversation.patient_name = patient_name
+        conversation.treatment_interest = treatment
+        await self.db.flush()
+        booking = await BookingEngine(self.db).book_appointment(
+            doctor=self.doctor,
             patient_name=patient_name,
             patient_phone=patient_phone,
             treatment=treatment,
-            appointment_date=date_type.fromisoformat(slot_date),
-            appointment_time=time_type(hour, minute),
-            google_event_id=google_event_id,
-            status=AppointmentStatus.CONFIRMED,
+            appointment_date=slot_date,
+            appointment_time=slot_time,
+            conversation_id=conversation.id,
+            source="whatsapp",
         )
-        self.db.add(appointment)
+        if not booking.get("success"):
+            return json.dumps({"success": False, "error": booking.get("error", "Slot is not available")})
 
-        conversation.appointment_datetime = appt_time.replace(tzinfo=timezone.utc)
-        await self.db.flush()
+        # Link the AI booking to the clinic's patient record.
+        try:
+            from app.services.patient_records import upsert_patient
 
-        # Send WhatsApp confirmation
-        await whatsapp_service.send_booking_confirmation(
-            to=patient_phone,
-            doctor_name=self.doctor.full_name,
-            treatment=treatment,
-            date_str=slot_date,
-            time_str=slot_time,
-            clinic_address=f"{self.doctor.clinic_address}, {self.doctor.city}",
-        )
+            async with self.db.begin_nested():
+                await upsert_patient(self.db, self.doctor.id, patient_phone, patient_name, source="WhatsApp")
+        except Exception as exc:
+            logger.warning("Patient record link failed after AI booking: %s", type(exc).__name__)
 
         return json.dumps({
             "success": True,
-            "appointment_id": str(appointment.id),
+            "appointment_id": str(booking.get("appointment_id")),
             "doctor": self.doctor.full_name,
             "patient": patient_name,
             "treatment": treatment,
             "date": slot_date,
             "time": slot_time,
-            "confirmation_sent": True,
+            "confirmation_sent": bool(booking.get("confirmation_sent")),
         })
 
     def _handle_get_directions(self) -> str:

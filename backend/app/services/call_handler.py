@@ -16,20 +16,32 @@ Flow:
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.call_log import CallDirection, CallLog, CallStatus, ConversionEvent, ConversionStage
 from app.models.conversation import Conversation, ConversationStatus
 from app.models.doctor import Doctor
-from app.services.whatsapp import whatsapp_service
+from app.services.whatsapp import DeliveryContext, whatsapp_service
 from app.services.conversion_tracker import ConversionTracker
+from app.services.patient_records import find_patient, mask_phone
 
 logger = logging.getLogger(__name__)
+
+# Provider statuses that are progress updates, not the end of the call.
+# Twilio/Exotel send these when intermediate callbacks are enabled; they must
+# never be read as a missed call.
+IN_PROGRESS_STATUSES = {"queued", "initiated", "ringing", "in-progress", "answered"}
+# Do not send a second missed-call WhatsApp to the same caller this soon.
+MISSED_CALL_FOLLOWUP_WINDOW = timedelta(hours=12)
+_FINAL_CALL_STATUSES = {
+    CallStatus.ANSWERED, CallStatus.MISSED, CallStatus.BUSY, CallStatus.FAILED,
+    CallStatus.WHATSAPP_TRIGGERED, CallStatus.VOICEMAIL,
+}
 
 
 class CallHandler:
@@ -39,25 +51,42 @@ class CallHandler:
         self.db = db
         self.tracker = ConversionTracker(db)
 
+    async def _call_by_sid(self, call_sid: str, lock: bool = False) -> CallLog | None:
+        if not call_sid:
+            return None
+        query = (
+            select(CallLog).where(CallLog.platform_call_sid == call_sid)
+            .order_by(CallLog.created_at.asc()).limit(1)
+        )
+        if lock:
+            query = query.with_for_update()
+        return await self.db.scalar(query)
+
     async def handle_inbound_call(
         self,
         caller_phone: str,
         clinic_phone: str,
         call_sid: str,
         doctor_id: UUID | None = None,
-    ) -> CallLog:
+    ) -> CallLog | None:
         """Log an inbound call when it starts ringing.
 
-        Called by the Twilio/Exotel webhook when a call comes in.
+        Called by the Twilio/Exotel webhook when a call comes in. A provider
+        retry for the same CallSid returns the existing log instead of
+        creating a duplicate. Calls to a number no clinic owns are not logged.
         """
-        # Find the doctor by their clinic phone number
+        existing = await self._call_by_sid(call_sid)
+        if existing is not None:
+            logger.info("Duplicate inbound call webhook ignored (SID %s)", call_sid)
+            return existing
+
         doctor = await self._find_doctor_by_phone(clinic_phone, doctor_id)
         if not doctor:
-            logger.warning("No clinic matched inbound call")
-            # Still log the call
-            doctor_id_val = doctor_id or UUID("00000000-0000-0000-0000-000000000000")
-        else:
-            doctor_id_val = doctor.id
+            # The old placeholder doctor id violated the doctors FK and failed
+            # the webhook; there is no clinic to attribute this call to.
+            logger.warning("No clinic matched inbound call; not logged")
+            return None
+        doctor_id_val = doctor.id
 
         call_log = CallLog(
             doctor_id=doctor_id_val,
@@ -66,7 +95,7 @@ class CallHandler:
             direction=CallDirection.INBOUND,
             status=CallStatus.RINGING,
             started_at=datetime.now(timezone.utc),
-            platform_call_sid=call_sid,
+            platform_call_sid=call_sid or None,
             platform_provider=settings.CALL_PROVIDER,
         )
         self.db.add(call_log)
@@ -99,15 +128,26 @@ class CallHandler:
             status: "completed", "no-answer", "busy", "failed", "canceled"
             duration: Call duration in seconds
             recording_url: URL of call recording if enabled
+
+        Idempotent: a repeated callback for a call that already reached a final
+        status changes nothing and never sends a second WhatsApp follow-up.
         """
-        # Find the call log
-        result = await self.db.execute(
-            select(CallLog).where(CallLog.platform_call_sid == call_sid)
-        )
-        call_log = result.scalar_one_or_none()
-        if not call_log:
-            logger.error("Call log not found for SID %s", call_sid)
+        status = (status or "").strip().lower()
+        if status in IN_PROGRESS_STATUSES:
             return None
+
+        # Row lock (Postgres) so two concurrent callbacks cannot both act.
+        call_log = await self._call_by_sid(call_sid, lock=True)
+        if not call_log:
+            logger.warning("Call log not found for SID %s", call_sid)
+            return None
+
+        if call_log.status in _FINAL_CALL_STATUSES or call_log.ended_at is not None:
+            if recording_url and not call_log.recording_url:
+                call_log.recording_url = recording_url
+                await self.db.commit()
+            logger.info("Duplicate call status callback ignored (SID %s)", call_sid)
+            return call_log
 
         # Update call log
         call_log.ended_at = datetime.now(timezone.utc)
@@ -149,8 +189,8 @@ class CallHandler:
         that's about to go cold. We have ~30 seconds to recover them.
         """
         logger.info(
-            "Missed call from %s to doctor %s — triggering WhatsApp follow-up",
-            call_log.caller_phone, call_log.doctor_id,
+            "Missed call from %s to doctor %s — considering WhatsApp follow-up",
+            mask_phone(call_log.caller_phone), call_log.doctor_id,
         )
 
         # Track missed call event
@@ -168,6 +208,26 @@ class CallHandler:
         )
         doctor = result.scalar_one_or_none()
         if not doctor:
+            return
+
+        # Repeat callers (or repeated callbacks) get one follow-up, not one per call.
+        if await self._recent_followup_sent(call_log):
+            logger.info("Missed-call follow-up already sent to this caller recently; skipped")
+            return
+        patient = await find_patient(self.db, doctor.id, call_log.caller_phone)
+        if patient is not None and patient.whatsapp_opt_out:
+            logger.info("Caller opted out of WhatsApp; missed-call follow-up skipped")
+            return
+        # Staff are already handling this person: automation must not talk over them.
+        escalated = await self.db.scalar(
+            select(Conversation.id).where(and_(
+                Conversation.doctor_id == doctor.id,
+                Conversation.patient_phone == call_log.caller_phone,
+                Conversation.status == ConversationStatus.ESCALATED,
+            )).limit(1)
+        )
+        if escalated is not None:
+            logger.info("Caller has an escalated conversation; missed-call follow-up skipped")
             return
 
         clinic_name = doctor.clinic_name or f"Dr. {doctor.full_name}'s clinic"
@@ -193,9 +253,11 @@ class CallHandler:
         result = await whatsapp_service.send_message(
             to=call_log.caller_phone,
             message=message,
+            delivery=DeliveryContext(db=self.db, doctor_id=doctor.id, purpose="missed_call_followup"),
         )
 
-        if "error" not in result:
+        # outcome_unknown: Meta may have accepted it, so treat as sent (never resend).
+        if result.get("messages") or result.get("category") == "outcome_unknown":
             call_log.whatsapp_followup_sent = True
             call_log.status = CallStatus.WHATSAPP_TRIGGERED
 
@@ -228,7 +290,24 @@ class CallHandler:
 
             logger.info("WhatsApp follow-up sent for missed call")
         else:
-            logger.error("Failed to send WhatsApp follow-up: %s", result)
+            logger.error("Failed to send WhatsApp follow-up: %s", result.get("category"))
+
+    async def _recent_followup_sent(self, call_log: CallLog) -> bool:
+        """Was this caller already sent a missed-call WhatsApp recently?"""
+        digits = "".join(ch for ch in (call_log.caller_phone or "") if ch.isdigit())[-10:]
+        if not digits:
+            return False
+        since = datetime.now(timezone.utc) - MISSED_CALL_FOLLOWUP_WINDOW
+        row = await self.db.scalar(
+            select(CallLog.id).where(and_(
+                CallLog.doctor_id == call_log.doctor_id,
+                CallLog.id != call_log.id,
+                CallLog.whatsapp_followup_sent.is_(True),
+                CallLog.created_at >= since,
+                CallLog.caller_phone.contains(digits),
+            )).limit(1)
+        )
+        return row is not None
 
     async def _find_doctor_by_phone(
         self, clinic_phone: str, doctor_id: UUID | None = None
@@ -238,15 +317,19 @@ class CallHandler:
             result = await self.db.execute(select(Doctor).where(Doctor.id == doctor_id))
             return result.scalar_one_or_none()
 
-        # Try matching by phone number (strip formatting)
-        clean = clinic_phone.replace("+", "").replace(" ", "").replace("-", "")
-        result = await self.db.execute(
-            select(Doctor).where(
-                Doctor.whatsapp_number.contains(clean[-10:])
-                | Doctor.phone.contains(clean[-10:])
-            )
-        )
-        return result.scalar_one_or_none()
+        # Try matching by phone number (strip formatting). An ambiguous or
+        # empty number routes nowhere rather than to an arbitrary clinic.
+        clean = "".join(ch for ch in (clinic_phone or "") if ch.isdigit())
+        if len(clean) < 10:
+            return None
+        for column in (Doctor.twilio_phone_number, Doctor.whatsapp_number, Doctor.phone):
+            matches = (await self.db.scalars(select(Doctor).where(column.contains(clean[-10:])).limit(2))).all()
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                logger.error("Clinic number is shared by several clinics; call not routed")
+                return None
+        return None
 
 
 class TwilioVoiceHandler:

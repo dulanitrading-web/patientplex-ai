@@ -1,4 +1,5 @@
 """PatientPlex AI FastAPI application entry point."""
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 import os
@@ -23,7 +24,8 @@ try:
 except ImportError:
     pass  # sentry-sdk not installed — skip
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -34,7 +36,7 @@ from app.api.v1 import (
     landing_pages, intelligence, calls, conversions, bookings, billing,
     marketing_brain, ml, webhooks, payments, signals, ehr, compliance,
     knowledge, google_my_business, ga4, seo, integrations, clinic_staff, ai_chat, patients,
-    notifications, public_booking, leads, seed,
+    notifications, public_booking, leads, seed, handoffs,
 )
 from app.api.v1.agents_router import router as agents_router
 from app.core.config import settings
@@ -60,12 +62,109 @@ limiter = Limiter(
 )
 
 # --- Agent Scheduler ---
+# Uvicorn runs WEB_CONCURRENCY worker processes, each executing this lifespan.
+# Only the process holding the scheduler-leader advisory lock runs the
+# scheduler; the others retry periodically and take over if the leader dies.
+# Every job additionally runs under a per-job lock (also used by the cron
+# endpoints) so a run never overlaps another, and never raises into the loop.
 _scheduler = None
+_leader_task = None
+SCHEDULER_LEADER_RETRY_SECONDS = 60
+
+
+async def _run_reminders():
+    from app.core.job_lock import run_exclusive
+    from app.db.session import async_session_factory
+    from app.services.reminder_service import ReminderService
+
+    async def _job():
+        async with async_session_factory() as db:
+            service = ReminderService()
+            summary = await service.check_and_send_reminders(db)
+            no_shows = await service.mark_no_shows(db)
+            await db.commit()
+            logger.info("Reminders: %s, no-shows marked: %d", summary, no_shows)
+            return {"reminders": summary, "no_shows_marked": no_shows}
+
+    return await run_exclusive("reminders", _job)
+
+
+async def _sync_campaigns() -> dict:
+    """Sync each clinic's ad platforms with that clinic's own credentials.
+
+    Failures are recorded per clinic+platform in ad_platform_syncs and are
+    never written as zero metrics.
+    """
+    from app.db.session import async_session_factory
+    from app.services.ad_sync import sync_all_connected
+
+    async with async_session_factory() as db:
+        summary = await sync_all_connected(db)
+    logger.info("Ad auto-sync complete: %s", {k: v for k, v in summary.items() if k != "errors"})
+    return summary
+
+
+async def _run_campaign_sync():
+    from app.core.job_lock import run_exclusive
+
+    return await run_exclusive("campaign_sync", _sync_campaigns)
+
+
+async def _self_ping():
+    """Self-ping keep-alive — prevents Render free tier from sleeping."""
+    try:
+        import httpx
+        async with httpx.AsyncClient() as client:
+            await client.get("https://patientplex-ai-g7ce.onrender.com/health", timeout=10)
+        logger.debug("Keep-alive ping sent")
+    except Exception:
+        pass
+
+
+def _build_scheduler():
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from app.services.agent_scheduler import setup_agent_scheduler
+
+    # One instance per job at a time; collapse missed runs instead of bursting.
+    scheduler = AsyncIOScheduler(job_defaults={"max_instances": 1, "coalesce": True, "misfire_grace_time": 300})
+    count = setup_agent_scheduler(scheduler)
+    scheduler.add_job(_self_ping, "interval", minutes=10, id="keep_alive_ping", replace_existing=True)
+    scheduler.add_job(_run_reminders, "interval", minutes=30, id="auto_reminders", replace_existing=True)
+    scheduler.add_job(_run_campaign_sync, "interval", hours=4, id="auto_campaign_sync", replace_existing=True)
+    return scheduler, count + 3
+
+
+def _scheduler_enabled() -> bool:
+    return os.environ.get("RUN_SCHEDULER", "true").lower() not in ("0", "false", "no")
+
+
+async def _scheduler_leader_loop(leadership) -> None:
+    """Start the scheduler in exactly one process; fail over if the leader dies."""
+    global _scheduler
+    while True:
+        try:
+            if _scheduler is None:
+                if await leadership.try_acquire():
+                    _scheduler, count = _build_scheduler()
+                    _scheduler.start()
+                    logger.info("Scheduler leader: started %d jobs in pid %d", count, os.getpid())
+            elif not await leadership.still_leader():
+                _scheduler.shutdown(wait=False)
+                _scheduler = None
+                logger.warning("Scheduler leadership lost; scheduler stopped in pid %d", os.getpid())
+        except ImportError:
+            logger.warning("APScheduler not installed — scheduling disabled")
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Scheduler leader loop error: %s", type(exc).__name__)
+        await asyncio.sleep(SCHEDULER_LEADER_RETRY_SECONDS)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _scheduler
+    global _scheduler, _leader_task
     # Startup
     if settings.SECRET_KEY == "change-this-to-a-random-secret-key-in-production":
         logger.warning("SECRET_KEY is set to the default value.")
@@ -79,94 +178,34 @@ async def lifespan(app: FastAPI):
             result.close()
         logger.info("Database connection verified — schema managed by Alembic migrations")
     except Exception as e:
-        logger.error(f"Database connection failed: {e}. Run 'alembic upgrade head' to initialize.")
+        # Exception text can include the connection URL; log the type only.
+        logger.error("Database connection failed (%s). Run 'alembic upgrade head' to initialize.", type(e).__name__)
 
-    # Start agent scheduler + keep-alive + reminders
-    try:
-        from apscheduler.schedulers.asyncio import AsyncIOScheduler
-        from app.services.agent_scheduler import setup_agent_scheduler
+    leadership = None
+    if _scheduler_enabled():
+        from app.core.job_lock import SchedulerLeadership
 
-        _scheduler = AsyncIOScheduler()
-        count = setup_agent_scheduler(_scheduler)
-
-        # Self-ping keep-alive — prevents Render free tier from sleeping
-        async def _self_ping():
-            try:
-                import httpx
-                async with httpx.AsyncClient() as client:
-                    await client.get("https://patientplex-ai-g7ce.onrender.com/health", timeout=10)
-                logger.debug("Keep-alive ping sent")
-            except Exception:
-                pass
-
-        _scheduler.add_job(_self_ping, "interval", minutes=10, id="keep_alive_ping")
-        count += 1
-
-        # Scheduled reminders — sends WhatsApp reminders + marks no-shows
-        async def _run_reminders():
-            try:
-                from app.db.session import async_session_factory
-                from app.services.reminder_service import ReminderService
-                async with async_session_factory() as db:
-                    service = ReminderService()
-                    summary = await service.check_and_send_reminders(db)
-                    no_shows = await service.mark_no_shows(db)
-                    await db.commit()
-                    logger.info("Reminders: %s, no-shows marked: %d", summary, no_shows)
-            except Exception as exc:
-                logger.error("Reminder job failed: %s", exc)
-
-        _scheduler.add_job(_run_reminders, "interval", minutes=30, id="auto_reminders")
-        count += 1
-
-        # Campaign data sync — pulls latest from Google Ads / Meta every 4 hours
-        async def _run_campaign_sync():
-            try:
-                from sqlalchemy import select as sa_sel
-                from app.db.session import async_session_factory
-                from app.models.campaign import Campaign, CampaignStatus
-
-                async with async_session_factory() as db:
-                    result = await db.execute(
-                        sa_sel(Campaign).where(Campaign.status == CampaignStatus.ACTIVE)
-                    )
-                    campaigns = result.scalars().all()
-                    synced = 0
-                    for campaign in campaigns:
-                        try:
-                            if campaign.platform.value == "GOOGLE":
-                                from app.services.google_ads_engine import GoogleAdsEngine
-                                engine = GoogleAdsEngine(db)
-                                await engine.sync_performance(campaign)
-                                synced += 1
-                            elif campaign.platform.value == "META":
-                                from app.services.meta_ads_engine import MetaAdsEngine
-                                engine = MetaAdsEngine(db)
-                                await engine.sync_performance(campaign)
-                                synced += 1
-                        except Exception as exc:
-                            logger.error("Campaign sync failed for %s: %s", campaign.name, exc)
-                    await db.commit()
-                    logger.info("Auto-sync complete: %d/%d campaigns synced", synced, len(campaigns))
-            except Exception as exc:
-                logger.error("Campaign sync job failed: %s", exc)
-
-        _scheduler.add_job(_run_campaign_sync, "interval", hours=4, id="auto_campaign_sync")
-        count += 1
-
-        _scheduler.start()
-        logger.info(f"Scheduler started with {count} jobs (incl. keep-alive + reminders + campaign sync)")
-    except ImportError:
-        logger.warning("APScheduler not installed — scheduling disabled")
-    except Exception as e:
-        logger.error(f"Failed to start scheduler: {e}")
+        leadership = SchedulerLeadership()
+        _leader_task = asyncio.create_task(_scheduler_leader_loop(leadership))
+    else:
+        logger.info("RUN_SCHEDULER disabled — this process runs no background jobs")
 
     yield
 
     # Shutdown
+    if _leader_task:
+        _leader_task.cancel()
+        try:
+            await _leader_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        _leader_task = None
     if _scheduler:
         _scheduler.shutdown(wait=False)
+        _scheduler = None
         logger.info("Agent scheduler stopped")
+    if leadership is not None:
+        await leadership.release()
     logger.info(f"{settings.PROJECT_NAME} API shutting down")
 
 
@@ -185,16 +224,22 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # --- CORS ---
+_cors_origins = [
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "https://patientplex.ai",
+    "https://www.patientplex.ai",
+    "https://app.patientplex.ai",
+    "https://patientplex-ai.vercel.app",
+]
+# Always allow the configured frontend origin (e.g. a non-default local port).
+_frontend_origin = (settings.FRONTEND_BASE_URL or "").rstrip("/")
+if _frontend_origin and _frontend_origin not in _cors_origins:
+    _cors_origins.append(_frontend_origin)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "https://patientplex.ai",
-        "https://www.patientplex.ai",
-        "https://app.patientplex.ai",
-        "https://patientplex-ai.vercel.app",
-    ],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
@@ -206,7 +251,13 @@ app.add_middleware(
 async def add_cache_headers(request: Request, call_next):
     """Add Cache-Control headers on read-only GET endpoints to reduce DB load."""
     response = await call_next(request)
-    if request.method == "GET" and "/api/v1/" in request.url.path:
+    # Routes that set their own Cache-Control (e.g. no-store on GA4 failures)
+    # keep it, so error states are never served from a browser cache.
+    if (
+        request.method == "GET"
+        and "/api/v1/" in request.url.path
+        and "cache-control" not in response.headers
+    ):
         path = request.url.path
         # Cache campaign overview and stats for 5 minutes
         if any(p in path for p in ["/campaigns/overview", "/appointments/stats", "/patients/stats", "/ga4/", "/gmb/"]):
@@ -256,6 +307,7 @@ app.include_router(patients.router, prefix=settings.API_V1_PREFIX)
 app.include_router(notifications.router, prefix=settings.API_V1_PREFIX)
 app.include_router(public_booking.router, prefix=settings.API_V1_PREFIX)
 app.include_router(leads.router, prefix=settings.API_V1_PREFIX)
+app.include_router(handoffs.router, prefix=settings.API_V1_PREFIX)
 app.include_router(seed.router, prefix=settings.API_V1_PREFIX)
 
 # AI Agents — list, trigger, monitor
@@ -286,6 +338,7 @@ async def health_check() -> dict:
         "service": settings.PROJECT_NAME,
         "database": "connected" if db_ok else "unreachable",
         "agents_scheduled": jobs,
+        "scheduler_role": "leader" if jobs else "standby",
     }
 
 
@@ -303,11 +356,9 @@ async def health_probe() -> dict:
 
 
 @app.get("/api/v1/diagnostics/twilio", tags=["diagnostics"])
-async def twilio_diagnostics(key: str = ""):
+async def twilio_diagnostics(request: Request):
     """Check Twilio connectivity — requires diagnostics key for security."""
-    from fastapi import HTTPException
-    if key != settings.SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid diagnostics key")
+    _verify_cron_secret(request)  # X-Cron-Key header; never the JWT signing key in a URL
     result = {
         "twilio_configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN),
         "twilio_phone_set": bool(settings.TWILIO_PHONE_NUMBER),
@@ -315,7 +366,7 @@ async def twilio_diagnostics(key: str = ""):
         "call_webhook_url": f"{settings.BACKEND_BASE_URL}/api/v1/calls/incoming" if hasattr(settings, 'BACKEND_BASE_URL') else "https://patientplex-ai-g7ce.onrender.com/api/v1/calls/incoming",
         "free_llm_configured": bool(settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL),
         "free_llm_model": settings.FREE_LLM_MODEL if settings.FREE_LLM_API_KEY else None,
-        "claude_api_configured": bool(settings.CLAUDE_API_KEY),
+        "claude_api_configured": bool(settings.ANTHROPIC_API_KEY or settings.CLAUDE_API_KEY),
     }
 
     # Try Twilio API to check account
@@ -335,7 +386,7 @@ async def twilio_diagnostics(key: str = ""):
                 else:
                     result["twilio_account_status"] = f"error_{resp.status_code}"
         except Exception as e:
-            result["twilio_account_status"] = f"connection_error: {str(e)[:50]}"
+            result["twilio_account_status"] = f"connection_error: {type(e).__name__}"
 
         # Check phone number config
         try:
@@ -374,7 +425,7 @@ async def twilio_diagnostics(key: str = ""):
                     msgs = resp.json().get("messages", [])
                     result["recent_messages"] = len(msgs)
                     result["messages"] = [
-                        {"from": m.get("from"), "to": m.get("to"), "status": m.get("status"), "direction": m.get("direction"), "date": m.get("date_sent"), "body_preview": (m.get("body") or "")[:30]}
+                        {"status": m.get("status"), "direction": m.get("direction"), "date": m.get("date_sent")}
                         for m in msgs
                     ]
         except Exception:
@@ -393,7 +444,7 @@ async def twilio_diagnostics(key: str = ""):
                     calls = resp.json().get("calls", [])
                     result["recent_calls"] = len(calls)
                     result["calls"] = [
-                        {"from": c.get("from"), "to": c.get("to"), "status": c.get("status"), "direction": c.get("direction"), "duration": c.get("duration"), "date": c.get("date_created")}
+                        {"status": c.get("status"), "direction": c.get("direction"), "duration": c.get("duration"), "date": c.get("date_created")}
                         for c in calls
                     ]
         except Exception:
@@ -403,11 +454,9 @@ async def twilio_diagnostics(key: str = ""):
 
 
 @app.get("/api/v1/diagnostics/telephony", tags=["diagnostics"])
-async def telephony_diagnostics(key: str = ""):
+async def telephony_diagnostics(request: Request):
     """Check telephony provider status — Exotel (primary) + Twilio (backup)."""
-    from fastapi import HTTPException
-    if key != settings.SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid diagnostics key")
+    _verify_cron_secret(request)
 
     result = {
         "call_provider": settings.CALL_PROVIDER,
@@ -419,7 +468,7 @@ async def telephony_diagnostics(key: str = ""):
         "twilio_configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN),
         "free_llm_configured": bool(settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL),
         "free_llm_model": settings.FREE_LLM_MODEL if settings.FREE_LLM_API_KEY else None,
-        "claude_api_configured": bool(settings.CLAUDE_API_KEY),
+        "claude_api_configured": bool(settings.ANTHROPIC_API_KEY or settings.CLAUDE_API_KEY),
         "whatsapp_configured": bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID),
         "whatsapp_phone_number_id": settings.WHATSAPP_PHONE_NUMBER_ID or None,
         "whatsapp_api_url": settings.WHATSAPP_API_URL,
@@ -443,7 +492,7 @@ async def telephony_diagnostics(key: str = ""):
                 else:
                     result["exotel_account_status"] = f"error_{resp.status_code}"
         except Exception as e:
-            result["exotel_account_status"] = f"connection_error: {str(e)[:50]}"
+            result["exotel_account_status"] = f"connection_error: {type(e).__name__}"
 
     return result
 
@@ -457,8 +506,27 @@ def _verify_cron_secret(request: Request):
             detail="Cron endpoints disabled — CRON_SECRET not configured",
         )
     key = request.headers.get("X-Cron-Key", "")
-    if not hmac.compare_digest(key, settings.CRON_SECRET):
+    if not hmac.compare_digest(key.encode(), settings.CRON_SECRET.encode()):
         raise HTTPException(status_code=403, detail="Invalid cron key")
+
+
+async def _cron_response(job_name: str, fn):
+    """Run a cron job under the shared run guard (409 if it is already running)."""
+    from app.core.job_lock import job_lock
+
+    async with job_lock(job_name) as acquired:
+        if not acquired:
+            return JSONResponse(status_code=409, content={"skipped": "already_running", "job": job_name})
+        return await fn()
+
+
+async def _run_revenue_agent(agent_cls):
+    from app.db.session import async_session_factory
+
+    async with async_session_factory() as db:
+        result = await agent_cls(db).run()
+        await db.commit()
+    return result
 
 
 @app.post("/api/v1/cron/reminders", tags=["cron"])
@@ -473,72 +541,51 @@ async def trigger_reminders(request: Request):
     from app.db.session import async_session_factory
     from app.services.reminder_service import ReminderService
 
-    async with async_session_factory() as db:
-        service = ReminderService()
-        reminder_summary = await service.check_and_send_reminders(db)
-        no_show_count = await service.mark_no_shows(db)
-        await db.commit()
+    async def _job():
+        async with async_session_factory() as db:
+            service = ReminderService()
+            reminder_summary = await service.check_and_send_reminders(db)
+            no_show_count = await service.mark_no_shows(db)
+            await db.commit()
+        return {"reminders": reminder_summary, "no_shows_marked": no_show_count}
 
-    return {
-        "reminders": reminder_summary,
-        "no_shows_marked": no_show_count,
-    }
+    return await _cron_response("reminders", _job)
 
 
 @app.post("/api/v1/cron/slot-filler", tags=["cron"])
 async def trigger_slot_filler(request: Request):
     """Fill empty next-day slots — requires X-Cron-Key header."""
     _verify_cron_secret(request)
-    from app.db.session import async_session_factory
     from app.services.revenue_agents import SlotFillerAgent
 
-    async with async_session_factory() as db:
-        agent = SlotFillerAgent(db)
-        result = await agent.run()
-        await db.commit()
-    return result
+    return await _cron_response("slot_filler", lambda: _run_revenue_agent(SlotFillerAgent))
 
 
 @app.post("/api/v1/cron/win-back", tags=["cron"])
 async def trigger_win_back(request: Request):
     """Win back overdue patients — requires X-Cron-Key header."""
     _verify_cron_secret(request)
-    from app.db.session import async_session_factory
     from app.services.revenue_agents import WinBackAgent
 
-    async with async_session_factory() as db:
-        agent = WinBackAgent(db)
-        result = await agent.run()
-        await db.commit()
-    return result
+    return await _cron_response("win_back", lambda: _run_revenue_agent(WinBackAgent))
 
 
 @app.post("/api/v1/cron/review-requests", tags=["cron"])
 async def trigger_review_requests(request: Request):
     """Request Google reviews — requires X-Cron-Key header."""
     _verify_cron_secret(request)
-    from app.db.session import async_session_factory
     from app.services.revenue_agents import ReviewAgent
 
-    async with async_session_factory() as db:
-        agent = ReviewAgent(db)
-        result = await agent.run()
-        await db.commit()
-    return result
+    return await _cron_response("review_requests", lambda: _run_revenue_agent(ReviewAgent))
 
 
 @app.post("/api/v1/cron/doctor-digest", tags=["cron"])
 async def trigger_doctor_digest(request: Request):
     """Send daily doctor digest — requires X-Cron-Key header."""
     _verify_cron_secret(request)
-    from app.db.session import async_session_factory
     from app.services.revenue_agents import DoctorDigestAgent
 
-    async with async_session_factory() as db:
-        agent = DoctorDigestAgent(db)
-        result = await agent.run()
-        await db.commit()
-    return result
+    return await _cron_response("doctor_digest", lambda: _run_revenue_agent(DoctorDigestAgent))
 
 
 @app.post("/api/v1/cron/campaign-sync", tags=["cron"])
@@ -548,46 +595,13 @@ async def trigger_campaign_sync(request: Request):
     Call every 4 hours via cron-job.org:
     POST https://patientplex-ai-g7ce.onrender.com/api/v1/cron/campaign-sync
     Headers: X-Cron-Key: <your CRON_SECRET value>
-
-    This pulls latest spend, clicks, impressions, conversions from ad platforms
-    and updates the campaigns table so the dashboard shows fresh data automatically.
     """
     _verify_cron_secret(request)
-    from sqlalchemy import select as sa_select
-    from app.db.session import async_session_factory
-    from app.models.campaign import Campaign, CampaignStatus
 
-    synced = 0
-    errors = []
-    async with async_session_factory() as db:
-        result = await db.execute(
-            sa_select(Campaign).where(Campaign.status == CampaignStatus.ACTIVE)
-        )
-        campaigns = result.scalars().all()
+    async def _job():
+        return {**await _sync_campaigns(), "next_sync": "auto — runs every 4 hours"}
 
-        for campaign in campaigns:
-            try:
-                if campaign.platform.value == "GOOGLE":
-                    from app.services.google_ads_engine import GoogleAdsEngine
-                    engine = GoogleAdsEngine(db)
-                    await engine.sync_performance(campaign)
-                    synced += 1
-                elif campaign.platform.value == "META":
-                    from app.services.meta_ads_engine import MetaAdsEngine
-                    engine = MetaAdsEngine(db)
-                    await engine.sync_performance(campaign)
-                    synced += 1
-            except Exception as exc:
-                errors.append({"campaign": campaign.name, "error": str(exc)[:100]})
-
-        await db.commit()
-
-    return {
-        "synced": synced,
-        "total_campaigns": len(campaigns),
-        "errors": errors,
-        "next_sync": "auto — runs every 4 hours",
-    }
+    return await _cron_response("campaign_sync", _job)
 
 
 @app.post("/api/v1/cron/lead-sync", tags=["cron"])

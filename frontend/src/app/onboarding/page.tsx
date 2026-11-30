@@ -171,7 +171,8 @@ export default function OnboardingPage() {
     getOnboardingStatus()
       .then((data) => {
         if (data.current_step) {
-          setCurrentStep(data.current_step);
+          // Never move the user backwards if they advanced before this resolved.
+          setCurrentStep((prev) => Math.max(prev, Number(data.current_step) || 1));
         }
         if (data.onboarding_completed) {
           router.push("/dashboard");

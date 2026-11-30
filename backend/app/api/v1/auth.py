@@ -60,6 +60,26 @@ async def get_current_doctor(
     return doctor
 
 
+# Roles allowed to view or change billing. Every login today is a clinic owner
+# (Doctor); ClinicStaff rows have no credentials. If staff logins are added, their
+# tokens must carry a "role" claim; a token without one is an owner token.
+BILLING_ROLES = frozenset({"OWNER", "ADMIN"})
+
+
+async def require_billing_role(
+    token: str = Depends(oauth2_scheme),
+    doctor: Doctor = Depends(get_current_doctor),
+) -> Doctor:
+    """Return the authenticated clinic principal if it may manage billing, else 403."""
+    role = str(verify_token(token).get("role") or "OWNER").upper()
+    if role not in BILLING_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the clinic owner or an admin can manage billing.",
+        )
+    return doctor
+
+
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("20/minute")
 async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depends(get_db)) -> TokenResponse:
@@ -250,6 +270,26 @@ async def reset_password(
     return {"message": "Password has been reset successfully. You can now log in."}
 
 
+def _ai_provider_integration(status: dict) -> dict:
+    """Settings-row view of the AI provider config (presence only, never key values)."""
+    text = status["text_generation"]
+    provider_name = {"anthropic": "Anthropic", "openai": "OpenAI"}.get(text["provider"], text["provider"] or "none")
+    if not text["provider_supported"]:
+        state, detail = "not_connected", f"AI_PROVIDER '{text['provider'] or ''}' is not supported (use anthropic or openai)"
+    elif text["configured"]:
+        state, detail = "ready", f"{provider_name} · {text['model']} · key present (verified on first request)"
+    else:
+        state, detail = "not_connected", f"{provider_name} selected but {' / '.join(text['key_env_vars'])} is not set — AI answers fall back to labelled templates"
+    return {
+        "status": state,
+        "detail": detail,
+        "provider": text["provider"],
+        "model": text["model"],
+        "key_present": text["key_present"],
+        "receptionist_chain": status["receptionist"]["chain"],
+    }
+
+
 @router.get("/integrations")
 async def get_integration_status(
     doctor: Doctor = Depends(get_current_doctor),
@@ -261,6 +301,8 @@ async def get_integration_status(
     and whether campaigns exist for each platform.
     """
     from app.models.campaign import Campaign, AdPlatform
+    from app.services import ai as ai_service
+    from app.services.chatgpt_ads_engine import check_chatgpt_ads_status
 
     # Check which platforms have campaigns
     result = await db.execute(
@@ -268,13 +310,29 @@ async def get_integration_status(
     )
     active_platforms = {row[0].value for row in result.all()}
 
-    # Check credentials — per-doctor OAuth takes priority over global keys
-    # Use getattr with defaults in case columns don't exist yet in DB
-    google_ads_configured = bool(getattr(doctor, 'google_ads_connected', False)) or bool(settings.GOOGLE_ADS_DEVELOPER_TOKEN)
-    meta_ads_configured = bool(getattr(doctor, 'meta_ads_connected', False)) or bool(settings.META_APP_ID and settings.META_APP_SECRET)
-    chatgpt_ads_configured = bool(settings.CHATGPT_ADS_API_KEY)
+    # Ad platforms: "connected" only when the clinic's own OAuth credentials
+    # exist AND the last provider check/sync succeeded (see ad_sync.describe_state).
+    from app.services import ad_sync
+    ads_state = {
+        platform: ad_sync.describe_state(
+            doctor, platform, await ad_sync.get_sync_state(db, doctor.id, platform)
+        )
+        for platform in ad_sync.PLATFORMS
+    }
+    chatgpt_ads = await check_chatgpt_ads_status()
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
-    whatsapp_api_configured = bool(settings.WHATSAPP_API_TOKEN)
+    whatsapp_server_ready = bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
+
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import func
+    from app.models.message_delivery import MessageDelivery
+    whatsapp_problems = await db.scalar(
+        select(func.count()).select_from(MessageDelivery).where(
+            MessageDelivery.doctor_id == doctor.id,
+            MessageDelivery.status.in_(("failed", "rejected", "unknown")),
+            MessageDelivery.created_at >= datetime.now(timezone.utc) - timedelta(days=7),
+        )
+    ) or 0
 
     def _status(platform_key: str, credentials_ok: bool, doctor_oauth: bool = False) -> str:
         """Determine integration status: connected, active, pending, not_connected."""
@@ -295,43 +353,50 @@ async def get_integration_status(
             "detail": "Syncing appointments" if doctor.google_calendar_connected else "Connect to sync appointments",
         },
         "whatsapp": {
-            "status": "connected" if (doctor.whatsapp_number and doctor.whatsapp_verified) else ("pending" if doctor.whatsapp_number else "not_connected"),
-            "detail": f"{doctor.whatsapp_number}" if doctor.whatsapp_number else "No number configured",
+            "status": (
+                "not_connected" if not whatsapp_server_ready
+                else "connected" if (doctor.whatsapp_number and doctor.whatsapp_verified)
+                else ("pending" if doctor.whatsapp_number else "not_connected")
+            ),
+            "detail": (
+                "WhatsApp is not configured on the server (WHATSAPP_API_TOKEN / WHATSAPP_PHONE_NUMBER_ID)"
+                if not whatsapp_server_ready
+                else f"{doctor.whatsapp_number} — verified with Meta" if (doctor.whatsapp_number and doctor.whatsapp_verified)
+                else f"{doctor.whatsapp_number} — run Check connection" if doctor.whatsapp_number
+                else "No number configured"
+            ),
+            "delivery_problems_7d": whatsapp_problems,
             "number": doctor.whatsapp_number,
             "verified": doctor.whatsapp_verified if doctor.whatsapp_number else False,
         },
         "google_ads": {
-            "status": (
-                "connected" if getattr(doctor, 'google_ads_connected', False)
-                else ("ready" if google_ads_configured else "not_connected")
-            ),
-            "detail": (
-                f"Connected — Account {getattr(doctor, 'google_ads_customer_id', '')}" if getattr(doctor, 'google_ads_connected', False)
-                else ("MCC linked — Click Connect to link your Google Ads account" if settings.GOOGLE_ADS_DEVELOPER_TOKEN else "Click Connect to link your Google Ads account")
-            ),
+            **ads_state["GOOGLE"],
             "has_campaigns": "GOOGLE" in active_platforms,
-            "credentials_configured": google_ads_configured,
-            "doctor_connected": getattr(doctor, 'google_ads_connected', False),
+            "credentials_configured": ad_sync.server_configured("GOOGLE"),
+            "doctor_connected": ad_sync.is_connected_locally(doctor, "GOOGLE"),
         },
         "meta_ads": {
-            "status": _status("META", meta_ads_configured, getattr(doctor, 'meta_ads_connected', False)),
-            "detail": (
-                f"Connected — Ad Account {getattr(doctor, 'meta_ads_account_id', '')}" if getattr(doctor, 'meta_ads_connected', False)
-                else ("Connected — App configured" if (settings.META_APP_ID and settings.META_APP_SECRET) else "Click Connect to link your Meta Ads account")
-            ),
+            **ads_state["META"],
             "has_campaigns": "META" in active_platforms,
-            "credentials_configured": meta_ads_configured,
-            "doctor_connected": getattr(doctor, 'meta_ads_connected', False),
+            "credentials_configured": ad_sync.server_configured("META"),
+            "doctor_connected": ad_sync.is_connected_locally(doctor, "META"),
         },
-        "chatgpt_ads": {
-            "status": _status("CHATGPT", chatgpt_ads_configured),
-            "detail": "Connected" if chatgpt_ads_configured else "Add ChatGPT Ads API key to connect",
-            "has_campaigns": "CHATGPT" in active_platforms,
-            "credentials_configured": chatgpt_ads_configured,
-        },
+        # Truthful status from a read-only GET /ad_account; "connected" only if it passed.
+        "chatgpt_ads": {**chatgpt_ads, "has_campaigns": "CHATGPT" in active_platforms},
+        # Key presence only; a present key is not verified until a request succeeds.
+        "ai_provider": _ai_provider_integration(ai_service.ai_status()),
         "whatsapp_ads": {
-            "status": _status("WHATSAPP", meta_ads_configured),
-            "detail": "Click-to-WhatsApp via Meta" if meta_ads_configured else "Requires Meta Ads connection",
+            # Click-to-WhatsApp ads run through the clinic's Meta Ads account.
+            "status": (
+                "connected" if ads_state["META"]["status"] in ("connected", "empty")
+                else "disabled" if ads_state["META"]["status"] == "disabled"
+                else "not_connected"
+            ),
+            "detail": (
+                "Click-to-WhatsApp via your Meta Ads account"
+                if ads_state["META"]["status"] in ("connected", "empty")
+                else "Requires a working Meta Ads connection"
+            ),
             "has_campaigns": "WHATSAPP" in active_platforms,
         },
         "twilio_calls": {

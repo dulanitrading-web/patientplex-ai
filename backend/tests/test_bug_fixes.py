@@ -37,7 +37,7 @@ async def _create_doctor(db: AsyncSession, **overrides) -> Doctor:
         "email": f"doc-{uuid.uuid4().hex[:6]}@test.com",
         "full_name": "Dr. Test",
         "phone": "+919000000000",
-        "hashed_password": "dummy",
+        "password_hash": "dummy",
         "google_calendar_connected": False,
         "clinic_name": "Test Clinic",
         "services": ["Cleaning", "Braces", "Root Canal"],
@@ -147,6 +147,37 @@ class TestB01AtomicReschedule:
         assert result["success"] is True
         await db_session.refresh(original)
         assert original.status == AppointmentStatus.RESCHEDULED
+
+    @pytest.mark.asyncio
+    async def test_failed_reschedule_commit_preserves_original(self, db_session):
+        doctor = await _create_doctor(db_session, google_calendar_connected=True)
+        original = await _create_appointment(db_session, doctor)
+        tomorrow = original.appointment_date
+        original_id = original.id
+        doctor_id = doctor.id
+        await db_session.commit()
+
+        engine = BookingEngine(db_session)
+        engine.calendar.book_slot = AsyncMock()
+        engine.notifier.notify_new_booking = AsyncMock()
+        engine.check_availability = AsyncMock(return_value={"slots": [{"time": "14:00"}]})
+        with patch.object(engine, "_slot_minutes", return_value=14 * 60), patch.object(
+            db_session, "commit", side_effect=RuntimeError("commit failed")
+        ) as commit:
+            result = await engine.reschedule_appointment(
+                original_id, doctor, tomorrow.isoformat(), "14:00"
+            )
+
+        assert result["success"] is False
+        commit.assert_awaited_once()
+        engine.calendar.book_slot.assert_not_awaited()
+        engine.notifier.notify_new_booking.assert_not_awaited()
+        rows = (await db_session.scalars(select(Appointment).where(
+            Appointment.doctor_id == doctor_id
+        ))).all()
+        assert [(row.id, row.status) for row in rows] == [
+            (original_id, AppointmentStatus.CONFIRMED)
+        ]
 
     @pytest.mark.asyncio
     async def test_reschedule_rejects_already_cancelled(self, db_session):

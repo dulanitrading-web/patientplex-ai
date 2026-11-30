@@ -5,7 +5,8 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Boolean, DateTime, Enum, Float, ForeignKey, Integer, JSON, String, Text,
+    Boolean, DateTime, Enum, Float, ForeignKey, Index, Integer, JSON, String, Text,
+    UniqueConstraint,
 )
 from app.db.types import PortableUUID as UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -35,6 +36,15 @@ class Campaign(Base):
     """An advertising campaign on a specific platform."""
 
     __tablename__ = "campaigns"
+    __table_args__ = (
+        # One local row per provider campaign per clinic. NULL provider ids
+        # (local drafts) are distinct in both PostgreSQL and SQLite.
+        Index(
+            "uq_campaigns_doctor_platform_provider_id",
+            "doctor_id", "platform", "platform_campaign_id",
+            unique=True,
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(), primary_key=True, default=uuid.uuid4)
     doctor_id: Mapped[uuid.UUID] = mapped_column(UUID(), ForeignKey("doctors.id"), index=True)
@@ -87,6 +97,53 @@ class Campaign(Base):
 
     # Relationships
     doctor = relationship("Doctor", back_populates="campaigns")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
+class AdPlatformSync(Base):
+    """Per clinic + ad platform health and sync bookkeeping.
+
+    Written by the read-only connection check and by campaign imports/syncs so
+    the UI can tell "connected with no activity" apart from "sync failed",
+    "credentials expired" and "data is stale".
+    """
+
+    __tablename__ = "ad_platform_syncs"
+    __table_args__ = (
+        UniqueConstraint("doctor_id", "platform", name="uq_ad_platform_syncs_doctor_platform"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(), primary_key=True, default=uuid.uuid4)
+    doctor_id: Mapped[uuid.UUID] = mapped_column(UUID(), ForeignKey("doctors.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(20))  # "GOOGLE" | "META"
+
+    # Provider account facts, recorded as the provider reports them
+    account_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    account_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    # Read-only check results
+    last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_check_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+    # Campaign/metrics sync results
+    last_sync_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_successful_sync: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_campaign_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    metrics_since: Mapped[str | None] = mapped_column(String(10), nullable=True)  # YYYY-MM-DD, account tz
+    metrics_until: Mapped[str | None] = mapped_column(String(10), nullable=True)
+
+    # Most recent failure (check or sync); cleared by the next success
+    last_error_category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_error_detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(

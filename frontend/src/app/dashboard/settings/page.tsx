@@ -29,8 +29,8 @@ import {
   connectMetaAds,
   disconnectMetaAds,
   verifyWhatsApp,
-  importGoogleAdsCampaigns,
-  resyncGoogleAdsCampaigns,
+  checkAdPlatform,
+  syncAdPlatform,
   provisionExotelNumber,
   updateProfile,
 } from "@/lib/api";
@@ -77,15 +77,38 @@ interface IntegrationInfo {
   credentials_configured?: boolean;
   number?: string;
   verified?: boolean;
+  delivery_problems_7d?: number;
+  credential_env_var?: string;
+  credential_kind?: string;
+  eligibility_note?: string;
+  docs_url?: string;
+  // Ad platforms (google_ads / meta_ads)
+  needs_reconnect?: boolean;
+  doctor_connected?: boolean;
+  last_successful_sync?: string | null;
+  last_error_category?: string | null;
+  currency?: string | null;
+  timezone?: string | null;
 }
+
+// Messages for ?google_ads=error&reason=… / ?meta_ads=error&reason=… after OAuth.
+const OAUTH_ERROR_REASONS: Record<string, string> = {
+  token_exchange: "the provider did not issue a token",
+  no_refresh_token: "Google did not return offline access; try again and approve all requested access",
+  no_accounts: "this login has no ad accounts",
+  account_not_accessible: "this login cannot access the clinic’s previously selected ad account",
+  upstream: "the provider did not respond; try again later",
+};
 
 export default function SettingsPage() {
   const [doctor, setDoctor] = useState<DoctorProfile | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionData | null>(null);
   const [integrations, setIntegrations] = useState<Record<string, IntegrationInfo> | null>(null);
   const [loading, setLoading] = useState(true);
-  const [importingCampaigns, setImportingCampaigns] = useState(false);
+  const [adBusy, setAdBusy] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
+  const [waCheck, setWaCheck] = useState<WhatsAppCheck | null>(null);
+  const [waChecking, setWaChecking] = useState(false);
   const [provisioningExotel, setProvisioningExotel] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -99,14 +122,18 @@ export default function SettingsPage() {
   });
 
   useEffect(() => {
-    const googleAdsResult = new URLSearchParams(window.location.search).get("google_ads");
-    if (googleAdsResult === "connected") {
-      setStatusMessage({ text: "Google Ads authorization completed.", type: "success" });
-    } else if (googleAdsResult === "error") {
-      setStatusMessage({
-        text: "Google Ads authorization did not complete. Use a Google account with access to the clinic’s existing Ads account.",
-        type: "error",
-      });
+    const params = new URLSearchParams(window.location.search);
+    for (const [key, label] of [["google_ads", "Google Ads"], ["meta_ads", "Meta Ads"]] as const) {
+      const result = params.get(key);
+      const reason = OAUTH_ERROR_REASONS[params.get("reason") || ""];
+      if (result === "connected") {
+        setStatusMessage({ text: `${label} authorization completed. Import campaigns to load data.`, type: "success" });
+      } else if (result === "error") {
+        setStatusMessage({
+          text: `${label} authorization did not complete${reason ? `: ${reason}` : ""}. Use a login with access to the clinic’s existing ad account.`,
+          type: "error",
+        });
+      }
     }
 
     async function load() {
@@ -128,16 +155,56 @@ export default function SettingsPage() {
     load();
   }, []);
 
-  async function startGoogleAdsAuthorization() {
+  async function startAdAuthorization(platform: "google-ads" | "meta-ads") {
+    const label = platform === "google-ads" ? "Google Ads" : "Meta Ads";
     try {
-      const { auth_url } = await connectGoogleAds();
-      if (!auth_url) throw new Error("Google Ads authorization link is unavailable");
+      const { auth_url } = await (platform === "google-ads" ? connectGoogleAds() : connectMetaAds());
+      if (!auth_url) throw new Error(`${label} authorization link is unavailable`);
       window.location.assign(auth_url);
     } catch (error) {
       setStatusMessage({
-        text: error instanceof Error ? error.message : "Could not start Google Ads authorization",
+        text: error instanceof Error ? error.message : `Could not start ${label} authorization`,
         type: "error",
       });
+    }
+  }
+
+  async function disconnectAdPlatform(platform: "google-ads" | "meta-ads") {
+    const label = platform === "google-ads" ? "Google Ads" : "Meta Ads";
+    if (!confirm(`Disconnect ${label}? Imported campaigns are kept.`)) return;
+    try {
+      await (platform === "google-ads" ? disconnectGoogleAds() : disconnectMetaAds());
+      setStatusMessage({ text: `${label} disconnected.`, type: "success" });
+      await refreshIntegrationStatus();
+    } catch (error) {
+      setStatusMessage({
+        text: error instanceof Error ? error.message : `Could not disconnect ${label}`,
+        type: "error",
+      });
+    }
+  }
+
+  async function runAdAction(platform: "google-ads" | "meta-ads", action: "check" | "import-campaigns" | "resync-all") {
+    const label = platform === "google-ads" ? "Google Ads" : "Meta Ads";
+    setAdBusy(`${platform}:${action}`);
+    try {
+      if (action === "check") {
+        const result = await checkAdPlatform(platform);
+        setStatusMessage(
+          result.ok
+            ? { text: `${label} responded: ${result.detail}`, type: "success" }
+            : { text: `${label} check failed: ${result.message || result.detail}${result.action ? ` ${result.action}` : ""}`, type: "error" },
+        );
+      } else {
+        const result = await syncAdPlatform(platform, action);
+        setStatusMessage({ text: result.message || `${label} sync succeeded`, type: "success" });
+      }
+    } catch (err: unknown) {
+      // A failed sync is an error, never "0 campaigns".
+      setStatusMessage({ text: err instanceof Error ? err.message : `${label} request failed`, type: "error" });
+    } finally {
+      setAdBusy(null);
+      await refreshIntegrationStatus();
     }
   }
 
@@ -367,131 +434,112 @@ export default function SettingsPage() {
             status={mapIntegrationStatus(integrations?.whatsapp?.status)}
             detail={integrations?.whatsapp?.detail || "No number configured"}
             onConnect={async () => {
+              setWaChecking(true);
               try {
                 const result = await verifyWhatsApp();
-                // Ensure text is always a string (backend may return object for error details)
-                const rawText = result.message || result.detail || "Verification sent!";
-                const text = typeof rawText === "string" ? rawText : JSON.stringify(rawText);
-                setStatusMessage({ text, type: result.status === "verified" ? "success" : "error" });
-                if (result.status === "verified") await refreshIntegrationStatus();
+                if (typeof result?.detail === "string" && !result.status) {
+                  setWaCheck(null);
+                  setStatusMessage({ text: result.detail, type: "error" });
+                } else {
+                  setWaCheck(result as WhatsAppCheck);
+                }
               } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : "WhatsApp verification failed";
+                setWaCheck(null);
+                const msg = err instanceof Error ? err.message : "WhatsApp check failed";
                 setStatusMessage({ text: msg, type: "error" });
-              }
-            }}
-            connectLabel="Verify"
-          />
-          <IntegrationRow
-            icon={<BarChart3 className="w-4 h-4" />}
-            name="Google Ads"
-            status={mapIntegrationStatus(integrations?.google_ads?.status)}
-            detail={integrations?.google_ads?.detail || "Connect your Google Ads account"}
-            onConnect={startGoogleAdsAuthorization}
-            onDisconnect={async () => {
-              if (!confirm("Disconnect Google Ads?")) return;
-              try {
-                await disconnectGoogleAds();
-                setStatusMessage({ text: "Google Ads disconnected.", type: "success" });
+              } finally {
+                setWaChecking(false);
                 await refreshIntegrationStatus();
-              } catch (error) {
-                setStatusMessage({
-                  text: error instanceof Error ? error.message : "Could not disconnect Google Ads",
-                  type: "error",
-                });
               }
             }}
-            extraAction={["connected", "ready"].includes(mapIntegrationStatus(integrations?.google_ads?.status)) ? (
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={startGoogleAdsAuthorization}
-                  className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Reconnect Google Ads
-                </button>
-                <button
-                  onClick={async () => {
-                    setImportingCampaigns(true);
-                    try {
-                      const result = await importGoogleAdsCampaigns();
-                      if (result.status === "success") {
-                        setStatusMessage({ text: result.message || `Imported ${result.imported} campaigns`, type: "success" });
-                        await refreshIntegrationStatus();
-                      } else {
-                        setStatusMessage({ text: result.message || "Import failed — check integration setup", type: "error" });
-                      }
-                    } catch (err: unknown) {
-                      const msg = err instanceof Error ? err.message : "Failed to import campaigns";
-                      setStatusMessage({ text: msg, type: "error" });
-                    }
-                    finally { setImportingCampaigns(false); }
-                  }}
-                  disabled={importingCampaigns}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-cyan-500 text-white hover:bg-cyan-600 transition-colors disabled:opacity-50"
-                >
-                  {importingCampaigns ? "Importing…" : "Import Campaigns"}
-                </button>
-                <button
-                  onClick={async () => {
-                    setImportingCampaigns(true);
-                    try {
-                      const result = await resyncGoogleAdsCampaigns();
-                      if (result.status !== "success") {
-                        setStatusMessage({ text: result.message || "Google Ads re-sync failed", type: "error" });
-                        return;
-                      }
-                      setStatusMessage({ text: result.message || `Re-synced ${result.updated} campaigns`, type: "success" });
-                      await refreshIntegrationStatus();
-                    } catch (err: unknown) {
-                      const msg = err instanceof Error ? err.message : "Re-sync failed";
-                      setStatusMessage({ text: msg, type: "error" });
-                    } finally { setImportingCampaigns(false); }
-                  }}
-                  disabled={importingCampaigns}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-violet-500 text-white hover:bg-violet-600 transition-colors disabled:opacity-50"
-                >
-                  {importingCampaigns ? "Syncing…" : "Re-sync Data"}
-                </button>
-              </div>
-            ) : undefined}
+            connectLabel={waChecking ? "Checking…" : "Check connection"}
           />
-          <IntegrationRow
-            icon={<BarChart3 className="w-4 h-4" />}
-            name="Meta Ads"
-            status={mapIntegrationStatus(integrations?.meta_ads?.status)}
-            detail={integrations?.meta_ads?.detail || "Connect your Meta Ads account"}
-            onConnect={async () => {
-              try {
-                const data = await connectMetaAds();
-                if (data.auth_url) window.location.href = data.auth_url;
-              } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : "Could not start Meta Ads connection";
-                alert(msg);
-              }
-            }}
-            onDisconnect={async () => {
-              if (!confirm("Disconnect Meta Ads?")) return;
-              try {
-                await disconnectMetaAds();
-                setStatusMessage({ text: "Meta Ads disconnected.", type: "success" });
-                await refreshIntegrationStatus();
-              } catch (error) {
-                setStatusMessage({
-                  text: error instanceof Error ? error.message : "Could not disconnect Meta Ads",
-                  type: "error",
-                });
-              }
-            }}
-          />
+          {waCheck && <WhatsAppCheckPanel check={waCheck} />}
+          {Number(integrations?.whatsapp?.delivery_problems_7d || 0) > 0 && (
+            <div className="flex items-start gap-2 ml-7 -mt-1 mb-2">
+              <AlertTriangle className="w-3 h-3 text-amber-500 flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-700">
+                {integrations?.whatsapp?.delivery_problems_7d} patient message(s) failed or were not accepted in the last 7 days.{" "}
+                <a href="/dashboard/conversations#delivery-problems" className="underline">Review and follow up</a>
+              </p>
+            </div>
+          )}
+          {(["google-ads", "meta-ads"] as const).map((platform) => {
+            const info = integrations?.[platform === "google-ads" ? "google_ads" : "meta_ads"];
+            const label = platform === "google-ads" ? "Google Ads" : "Meta Ads";
+            const status = mapIntegrationStatus(info?.status);
+            const hasCredentials = Boolean(info?.doctor_connected);
+            const canSync = hasCredentials && status !== "disabled";
+            const busy = adBusy?.startsWith(`${platform}:`) ?? false;
+            const syncedAt = info?.last_successful_sync
+              ? `Last successful sync ${new Date(info.last_successful_sync).toLocaleString("en-IN")}`
+              : hasCredentials ? "Never synced" : null;
+            const account = [info?.currency, info?.timezone].filter(Boolean).join(" · ");
+            return (
+              <IntegrationRow
+                key={platform}
+                icon={<BarChart3 className="w-4 h-4" />}
+                name={label}
+                status={status}
+                detail={[info?.detail || `Connect your ${label} account`, syncedAt, account].filter(Boolean).join(" — ")}
+                connectLabel={info?.needs_reconnect || status === "expired" ? "Reconnect" : undefined}
+                onConnect={status === "disabled" || (hasCredentials && !info?.needs_reconnect) ? undefined : () => startAdAuthorization(platform)}
+                onDisconnect={hasCredentials ? () => disconnectAdPlatform(platform) : undefined}
+                extraAction={canSync ? (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => runAdAction(platform, "check")}
+                      disabled={busy}
+                      className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {adBusy === `${platform}:check` ? "Checking…" : "Check connection"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runAdAction(platform, "import-campaigns")}
+                      disabled={busy}
+                      className="px-3 py-1 rounded-lg text-xs font-medium bg-cyan-500 text-white hover:bg-cyan-600 transition-colors disabled:opacity-50"
+                    >
+                      {adBusy === `${platform}:import-campaigns` ? "Importing…" : "Import Campaigns"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runAdAction(platform, "resync-all")}
+                      disabled={busy}
+                      className="px-3 py-1 rounded-lg text-xs font-medium bg-violet-500 text-white hover:bg-violet-600 transition-colors disabled:opacity-50"
+                    >
+                      {adBusy === `${platform}:resync-all` ? "Syncing…" : "Re-sync Data"}
+                    </button>
+                  </div>
+                ) : undefined}
+              />
+            );
+          })}
           <IntegrationRow
             icon={<BarChart3 className="w-4 h-4" />}
             name="ChatGPT Ads"
             status={mapIntegrationStatus(integrations?.chatgpt_ads?.status)}
-            detail={integrations?.chatgpt_ads?.detail || "Sponsor your clinic in ChatGPT search results"}
+            detail={integrations?.chatgpt_ads?.detail || "Status unavailable"}
             connectLabel="Setup instructions"
             onConnect={() => {
-              setStatusMessage({ text: "ChatGPT Ads integration requires an OpenAI Ads API key. Contact support@patientplex.ai for early access.", type: "info" });
+              const info = integrations?.chatgpt_ads;
+              setStatusMessage({
+                text:
+                  `ChatGPT Ads needs ${info?.credential_env_var || "CHATGPT_ADS_API_KEY"} on the server: ` +
+                  `${info?.credential_kind || "an OpenAI Ads API key from OpenAI Ads Manager (not OPENAI_API_KEY)"}. ` +
+                  "PatientPlex only checks the key read-only; campaigns are created and funded in OpenAI Ads Manager. " +
+                  (info?.eligibility_note ? `${info.eligibility_note} ` : "") +
+                  (info?.docs_url ? `Docs: ${info.docs_url}` : ""),
+                type: "info",
+              });
             }}
+          />
+          <IntegrationRow
+            icon={<MessageCircle className="w-4 h-4" />}
+            name="AI Model Provider"
+            status={mapIntegrationStatus(integrations?.ai_provider?.status)}
+            detail={integrations?.ai_provider?.detail || "Status unavailable"}
           />
           <IntegrationRow
             icon={<MessageCircle className="w-4 h-4" />}
@@ -602,31 +650,57 @@ function EditField({ label, value, onChange, placeholder }: {
   );
 }
 
-function mapIntegrationStatus(s?: string): "connected" | "pending" | "not_connected" | "ready" | "active_draft" {
-  if (!s) return "not_connected";
-  if (s === "connected") return "connected";
-  if (s === "pending") return "pending";
-  if (s === "ready") return "ready";
-  if (s === "active_draft") return "active_draft";
-  return "not_connected";
+type RowStatus =
+  | "connected" | "pending" | "not_connected" | "ready" | "active_draft"
+  | "disabled" | "unverified" | "empty" | "stale" | "expired"
+  | "permission" | "account_selection" | "upstream_error"
+  | "not_configured" | "invalid" | "not_eligible" | "not_supported" | "error";
+
+const ROW_STATUSES: RowStatus[] = [
+  "connected", "pending", "not_connected", "ready", "active_draft",
+  "disabled", "unverified", "empty", "stale", "expired",
+  "permission", "account_selection", "upstream_error",
+  "not_configured", "invalid", "not_eligible", "not_supported", "error",
+];
+
+function mapIntegrationStatus(s?: string): RowStatus {
+  if (s === "credentials_invalid" || s === "misconfigured") return "invalid";
+  return ROW_STATUSES.includes(s as RowStatus) ? (s as RowStatus) : "not_connected";
 }
 
 function IntegrationRow({ icon, name, status, detail, onConnect, onDisconnect, connectLabel, extraAction }: {
   icon: React.ReactNode;
   name: string;
-  status: "connected" | "pending" | "not_connected" | "ready" | "active_draft";
+  status: RowStatus;
   detail: string;
   onConnect?: () => void;
   onDisconnect?: () => void;
   connectLabel?: string;
   extraAction?: React.ReactNode;
 }) {
-  const statusConfig = {
-    connected: { icon: <CheckCircle2 className="w-4 h-4 text-emerald-600" />, label: "Connected", cls: "bg-emerald-50 text-emerald-600" },
+  const ok = <CheckCircle2 className="w-4 h-4 text-emerald-600" />;
+  const wait = <Clock className="w-4 h-4 text-amber-600" />;
+  const bad = <XCircle className="w-4 h-4 text-red-600" />;
+  const warn = <AlertTriangle className="w-4 h-4 text-amber-600" />;
+  const statusConfig: Record<RowStatus, { icon: React.ReactNode; label: string; cls: string }> = {
+    connected: { icon: ok, label: "Connected", cls: "bg-emerald-50 text-emerald-600" },
+    empty: { icon: ok, label: "Connected · no campaigns", cls: "bg-emerald-50 text-emerald-600" },
     ready: { icon: <CheckCircle2 className="w-4 h-4 text-cyan-600" />, label: "Ready", cls: "bg-cyan-50 text-cyan-600" },
-    active_draft: { icon: <Clock className="w-4 h-4 text-amber-600" />, label: "Draft Mode", cls: "bg-amber-50 text-amber-600" },
-    pending: { icon: <Clock className="w-4 h-4 text-amber-600" />, label: "Pending", cls: "bg-amber-50 text-amber-600" },
+    active_draft: { icon: wait, label: "Draft Mode", cls: "bg-amber-50 text-amber-600" },
+    pending: { icon: wait, label: "Pending", cls: "bg-amber-50 text-amber-600" },
+    unverified: { icon: wait, label: "Not verified", cls: "bg-amber-50 text-amber-600" },
+    stale: { icon: warn, label: "Stale data", cls: "bg-amber-50 text-amber-700" },
+    upstream_error: { icon: warn, label: "Sync failed", cls: "bg-red-50 text-red-600" },
+    expired: { icon: bad, label: "Expired — reconnect", cls: "bg-red-50 text-red-600" },
+    permission: { icon: bad, label: "Permission problem", cls: "bg-red-50 text-red-600" },
+    account_selection: { icon: bad, label: "Account problem", cls: "bg-red-50 text-red-600" },
+    disabled: { icon: <XCircle className="w-4 h-4 text-slate-500" />, label: "Disabled", cls: "bg-slate-100 text-slate-600" },
     not_connected: { icon: <XCircle className="w-4 h-4 text-slate-600" />, label: "Not Connected", cls: "bg-slate-50 text-slate-600" },
+    not_configured: { icon: <XCircle className="w-4 h-4 text-slate-600" />, label: "Not Configured", cls: "bg-slate-50 text-slate-600" },
+    invalid: { icon: <AlertTriangle className="w-4 h-4 text-red-600" />, label: "Credentials Invalid", cls: "bg-red-50 text-red-600" },
+    not_eligible: { icon: <AlertTriangle className="w-4 h-4 text-amber-600" />, label: "Not Eligible", cls: "bg-amber-50 text-amber-600" },
+    not_supported: { icon: <XCircle className="w-4 h-4 text-slate-600" />, label: "Not Supported", cls: "bg-slate-50 text-slate-600" },
+    error: { icon: <AlertTriangle className="w-4 h-4 text-red-600" />, label: "Check Failed", cls: "bg-red-50 text-red-600" },
   };
   const cfg = statusConfig[status];
 
@@ -652,7 +726,7 @@ function IntegrationRow({ icon, name, status, detail, onConnect, onDisconnect, c
             {connectLabel || "Connect"}
           </button>
         )}
-        {status === "connected" && onDisconnect && (
+        {onDisconnect && (
           <button
             onClick={onDisconnect}
             className="px-3 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-red-500 hover:bg-red-50 transition-colors"
@@ -675,4 +749,42 @@ function formatPlanName(plan: string): string {
 
 function formatStatus(status: string): string {
   return status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+
+interface WhatsAppCheck {
+  ok: boolean;
+  status?: string;
+  category?: string;
+  message?: string;
+  action?: string | null;
+  checks?: { name: string; ok: boolean | null; detail: string }[];
+  warning_details?: { category: string; message: string; action: string }[];
+}
+
+function WhatsAppCheckPanel({ check }: { check: WhatsAppCheck }) {
+  return (
+    <div
+      role="status"
+      className={`ml-7 mb-3 rounded-lg border p-3 text-xs ${check.ok ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"}`}
+    >
+      <p className={`font-semibold ${check.ok ? "text-emerald-800" : "text-red-800"}`}>
+        {check.ok ? "Meta confirmed your WhatsApp setup" : check.message || "WhatsApp check failed"}
+      </p>
+      {!check.ok && check.action && <p className="mt-1 text-red-700"><strong>How to fix:</strong> {check.action}</p>}
+      {check.checks && check.checks.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {check.checks.map((c) => (
+            <li key={c.name} className="flex gap-2 text-slate-700">
+              <span aria-hidden>{c.ok === true ? "✓" : c.ok === false ? "✗" : "–"}</span>
+              <span><span className="font-medium">{c.name.replace(/_/g, " ")}:</span> {c.detail}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {check.warning_details?.map((w) => (
+        <p key={w.category} className="mt-2 text-amber-800"><strong>Warning:</strong> {w.message}. {w.action}</p>
+      ))}
+    </div>
+  );
 }

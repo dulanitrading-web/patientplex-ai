@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
@@ -131,14 +131,25 @@ async def track_booking_conversion(
     manually from the dashboard for walk-in patients.
     """
     from uuid import UUID as UUIDType
+    from app.api.v1.campaigns import _get_campaign
     from app.services.conversion_bridge import ConversionBridge
+
+    campaign_uuid = None
+    if source_campaign_id:
+        try:
+            campaign_uuid = UUIDType(source_campaign_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid source_campaign_id")
+        # The bridge increments the campaign's conversion count, so the campaign
+        # must belong to the caller's clinic (404 otherwise).
+        await _get_campaign(campaign_uuid, doctor.id, db)
+
     bridge = ConversionBridge(db)
     result = await bridge.track_appointment_booked(
-        doctor_id=doctor.id,
+        doctor.id,
         patient_phone=patient_phone,
         treatment=treatment,
-        source_campaign_id=UUIDType(source_campaign_id) if source_campaign_id else None,
-        gclid=gclid,
+        campaign_id=campaign_uuid,
     )
     await db.commit()
     return result

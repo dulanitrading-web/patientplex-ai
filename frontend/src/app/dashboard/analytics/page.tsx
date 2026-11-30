@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Loader2,
   TrendingUp,
@@ -17,18 +17,43 @@ import {
   getConversionAttribution,
   getCampaignOverview,
   getAppointmentStats,
+  getLeadStats,
 } from "@/lib/api";
 
-interface FunnelData {
-  stages: { stage: string; count: number; conversion_rate: number }[];
-  period_days: number;
+/* Range-scoped data (all re-fetched whenever the selected range changes). */
+
+interface FunnelStage {
+  stage: string;
+  count: number;
+  conversion_rate: number | null;
 }
 
-interface AttributionData {
-  channels: { channel: string; count: number; percentage: number }[];
+interface ChannelRow {
+  channel: string;
+  count: number;
+  percentage: number;
+}
+
+/* Shapes returned by the backend. */
+
+interface FunnelResponse {
+  period_days: number;
+  funnel: { stage: string; count: number; conversion_rate: number | null }[];
+  total_stages_tracked: number;
+}
+
+interface AttributionResponse {
+  period_days: number;
+  by_channel: Record<string, Record<string, number>>;
+}
+
+interface LeadStatsResponse {
+  period: string;
+  total_leads: number;
 }
 
 interface CampaignOverview {
+  scope?: "lifetime";
   total_campaigns: number;
   active_campaigns: number;
   total_spend: number;
@@ -41,12 +66,13 @@ interface CampaignOverview {
 }
 
 interface AppointmentStats {
+  period_days: number;
   total_booked: number;
   attended: number;
   no_show: number;
   cancelled: number;
   upcoming: number;
-  attendance_rate: number;
+  attendance_rate: number | null;
   by_treatment: Record<string, number>;
 }
 
@@ -57,37 +83,84 @@ const PERIOD_OPTIONS = [
   { label: "90d", days: 90 },
 ];
 
+// Funnel stages shown on this page, in order, from ConversionEvent rows.
+const FUNNEL_DISPLAY: { key: string; label: string }[] = [
+  { key: "AD_CLICK", label: "Ad Clicks" },
+  { key: "WHATSAPP_STARTED", label: "Enquiries (WhatsApp)" },
+  { key: "BOOKING_CONFIRMED", label: "Booked" },
+  { key: "PATIENT_ATTENDED", label: "Attended" },
+];
+
+// Attribution counts booked patients per channel.
+const ATTRIBUTION_STAGE = "BOOKING_CONFIRMED";
+
+function toFunnelStages(res: FunnelResponse | null): FunnelStage[] | null {
+  if (!res || !Array.isArray(res.funnel) || res.total_stages_tracked === 0) return null;
+  const byStage = new Map(res.funnel.map((s) => [s.stage, s.count]));
+  let prev: number | null = null;
+  return FUNNEL_DISPLAY.map(({ key, label }) => {
+    const count = byStage.get(key) ?? 0;
+    const rate: number | null = prev && prev > 0 ? Math.round((count / prev) * 1000) / 10 : null;
+    prev = count;
+    return { stage: label, count, conversion_rate: rate };
+  });
+}
+
+function toChannels(res: AttributionResponse | null): ChannelRow[] {
+  if (!res || !res.by_channel) return [];
+  const rows = Object.entries(res.by_channel)
+    .map(([channel, stages]) => ({ channel, count: stages[ATTRIBUTION_STAGE] ?? 0 }))
+    .filter((r) => r.count > 0);
+  const total = rows.reduce((sum, r) => sum + r.count, 0);
+  return rows
+    .map((r) => ({ ...r, percentage: total ? Math.round((r.count / total) * 1000) / 10 : 0 }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** Resolve a settled request to its value only when it is a real payload for this range. */
+function valueOf<T>(r: PromiseSettledResult<unknown>, isValid: (v: T) => boolean): T | null {
+  if (r.status !== "fulfilled" || !r.value || typeof r.value !== "object") return null;
+  const v = r.value as T;
+  return isValid(v) ? v : null;
+}
+
 export default function AnalyticsPage() {
   const [days, setDays] = useState(30);
   const [loading, setLoading] = useState(true);
-  const [funnel, setFunnel] = useState<FunnelData | null>(null);
-  const [attribution, setAttribution] = useState<AttributionData | null>(null);
+  const [funnel, setFunnel] = useState<FunnelStage[] | null>(null);
+  const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignOverview | null>(null);
   const [appointments, setAppointments] = useState<AppointmentStats | null>(null);
+  const [leads, setLeads] = useState<LeadStatsResponse | null>(null);
+  const requestId = useRef(0);
+
+  const loadAnalytics = useCallback(async (rangeDays: number) => {
+    const id = ++requestId.current;
+    setLoading(true);
+    const period = `${rangeDays}d`;
+    const [funnelRes, attrRes, campRes, apptRes, leadRes] = await Promise.allSettled([
+      getConversionFunnel(rangeDays),
+      getConversionAttribution(rangeDays),
+      getCampaignOverview(),
+      getAppointmentStats(rangeDays),
+      getLeadStats(period),
+    ]);
+    // A slower response for a previous range must not overwrite the current one.
+    if (id !== requestId.current) return;
+
+    // Every range-scoped value is replaced (or cleared) on each load so a
+    // failed request never leaves the previous range's numbers on screen.
+    setFunnel(toFunnelStages(valueOf<FunnelResponse>(funnelRes, (v) => v.period_days === rangeDays)));
+    setChannels(toChannels(valueOf<AttributionResponse>(attrRes, (v) => v.period_days === rangeDays)));
+    setAppointments(valueOf<AppointmentStats>(apptRes, (v) => v.period_days === rangeDays));
+    setLeads(valueOf<LeadStatsResponse>(leadRes, (v) => v.period === period));
+    setCampaigns(valueOf<CampaignOverview>(campRes, (v) => typeof v.total_campaigns === "number"));
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    loadAnalytics();
-  }, [days]);
-
-  async function loadAnalytics() {
-    setLoading(true);
-    try {
-      const [funnelRes, attrRes, campRes, apptRes] = await Promise.allSettled([
-        getConversionFunnel(days),
-        getConversionAttribution(days),
-        getCampaignOverview(),
-        getAppointmentStats(days),
-      ]);
-      if (funnelRes.status === "fulfilled") setFunnel(funnelRes.value);
-      if (attrRes.status === "fulfilled") setAttribution(attrRes.value);
-      if (campRes.status === "fulfilled") setCampaigns(campRes.value);
-      if (apptRes.status === "fulfilled") setAppointments(apptRes.value);
-    } catch {
-      /* use defaults */
-    } finally {
-      setLoading(false);
-    }
-  }
+    loadAnalytics(days);
+  }, [days, loadAnalytics]);
 
   if (loading) {
     return (
@@ -97,26 +170,36 @@ export default function AnalyticsPage() {
     );
   }
 
-  const totalEnquiries = campaigns?.total_conversions || 0;
-  const totalBooked = appointments?.total_booked || 0;
-  // Qualified leads = booked appointments (real data, not fabricated percentage)
-  const qualifiedLeads = totalBooked;
-  const totalAttended = appointments?.attended || 0;
-  const totalSpend = campaigns?.total_spend || 0;
-  // Distinguish "no spend" from "zero cost" — show "—" when spend data is missing
-  const costPerLead = totalSpend > 0 && totalEnquiries > 0 ? Math.round(totalSpend / totalEnquiries) : null;
-  const costPerAppointment = totalSpend > 0 && totalBooked > 0 ? Math.round(totalSpend / totalBooked) : null;
+  // Range-scoped KPIs (CRM leads + appointments in the selected window).
+  const totalEnquiries = leads?.total_leads ?? null;
+  const totalBooked = appointments?.total_booked ?? null;
+  const totalAttended = appointments?.attended ?? null;
 
-  const funnelStages = funnel?.stages || [
-    { stage: "Clicks", count: campaigns?.total_clicks || 0, conversion_rate: 100 },
-    { stage: "Enquiries", count: totalEnquiries, conversion_rate: campaigns?.total_clicks ? Math.round((totalEnquiries / campaigns.total_clicks) * 100) : 0 },
-    { stage: "Booked", count: totalBooked, conversion_rate: totalEnquiries ? Math.round((totalBooked / totalEnquiries) * 100) : 0 },
-    { stage: "Attended", count: totalAttended, conversion_rate: totalBooked ? Math.round((totalAttended / totalBooked) * 100) : 0 },
-  ];
+  // Ad-platform totals are cumulative per campaign (no per-day spend is
+  // stored), so cost metrics are all-time and never divided by range counts.
+  const lifetimeSpend = campaigns?.total_spend ?? 0;
+  const lifetimeConversions = campaigns?.total_conversions ?? 0;
+  const lifetimeCostPerConversion =
+    lifetimeSpend > 0 && lifetimeConversions > 0 ? Math.round(lifetimeSpend / lifetimeConversions) : null;
+
+  const funnelStages: FunnelStage[] =
+    funnel ||
+    [
+      { stage: "New leads (CRM)", count: totalEnquiries ?? 0, conversion_rate: null },
+      {
+        stage: "Booked",
+        count: totalBooked ?? 0,
+        conversion_rate: totalEnquiries ? Math.round(((totalBooked ?? 0) / totalEnquiries) * 1000) / 10 : null,
+      },
+      {
+        stage: "Attended",
+        count: totalAttended ?? 0,
+        conversion_rate: totalBooked ? Math.round(((totalAttended ?? 0) / totalBooked) * 1000) / 10 : null,
+      },
+    ];
 
   const maxFunnelCount = Math.max(...funnelStages.map((s) => s.count), 1);
-
-  const channels = attribution?.channels || [];
+  const rangeLabel = `last ${days} days`;
 
   return (
     <div className="space-y-6">
@@ -125,7 +208,7 @@ export default function AnalyticsPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Analytics &amp; ROI</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Track your patient acquisition performance
+            Track your patient acquisition performance ({rangeLabel})
           </p>
         </div>
 
@@ -135,6 +218,7 @@ export default function AnalyticsPage() {
             <button
               key={opt.days}
               onClick={() => setDays(opt.days)}
+              aria-pressed={days === opt.days}
               className={`px-4 py-2 text-sm font-medium transition-colors ${
                 days === opt.days
                   ? "bg-emerald-600 text-white"
@@ -148,45 +232,45 @@ export default function AnalyticsPage() {
       </div>
 
       {/* KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <KpiCard
           icon={<Users className="w-5 h-5" />}
-          label="Total Enquiries"
-          value={fmt(totalEnquiries)}
+          label="New Enquiries"
+          value={totalEnquiries !== null ? fmt(totalEnquiries) : "—"}
+          sub={totalEnquiries === null ? "Unavailable" : rangeLabel}
           color="violet"
-        />
-        <KpiCard
-          icon={<Target className="w-5 h-5" />}
-          label="Cost per Enquiry"
-          value={costPerLead > 0 ? `₹${fmt(costPerLead)}` : "—"}
-          color="cyan"
         />
         <KpiCard
           icon={<Calendar className="w-5 h-5" />}
           label="Appointments Booked"
-          value={fmt(totalBooked)}
+          value={totalBooked !== null ? fmt(totalBooked) : "—"}
+          sub={totalBooked === null ? "Unavailable" : rangeLabel}
           color="emerald"
         />
         <KpiCard
           icon={<CheckCircle2 className="w-5 h-5" />}
           label="Attended"
-          value={fmt(totalAttended)}
-          sub={`${appointments?.attendance_rate || 0}% rate`}
+          value={totalAttended !== null ? fmt(totalAttended) : "—"}
+          sub={
+            appointments?.attendance_rate !== null && appointments?.attendance_rate !== undefined
+              ? `${appointments.attendance_rate}% rate`
+              : "No completed appointments"
+          }
           color="green"
         />
         <KpiCard
-          icon={<IndianRupee className="w-5 h-5" />}
-          label="Cost Per Lead"
-          value={costPerLead !== null ? `₹${fmt(costPerLead)}` : "—"}
-          sub={totalSpend === 0 && totalEnquiries > 0 ? "No ad spend recorded" : undefined}
-          color="amber"
+          icon={<Target className="w-5 h-5" />}
+          label="Cost per Conversion"
+          value={lifetimeCostPerConversion !== null ? `₹${fmt(lifetimeCostPerConversion)}` : "—"}
+          sub="All time (ad platforms)"
+          color="cyan"
         />
         <KpiCard
           icon={<IndianRupee className="w-5 h-5" />}
-          label="Cost Per Appointment"
-          value={costPerAppointment !== null ? `₹${fmt(costPerAppointment)}` : "—"}
-          sub={totalSpend === 0 && totalBooked > 0 ? "No ad spend recorded" : undefined}
-          color="rose"
+          label="Ad Spend"
+          value={campaigns ? `₹${fmt(lifetimeSpend)}` : "—"}
+          sub="All time (ad platforms)"
+          color="amber"
         />
       </div>
 
@@ -196,6 +280,7 @@ export default function AnalyticsPage() {
         <div className="bg-white rounded-xl p-5 border border-slate-200">
           <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-5">
             <TrendingUp className="w-5 h-5 text-emerald-600" /> Conversion Funnel
+            <span className="text-xs font-normal text-slate-500">{rangeLabel}</span>
           </h3>
           <div className="space-y-4">
             {funnelStages.map((stage, i) => {
@@ -207,7 +292,7 @@ export default function AnalyticsPage() {
                     <span className="text-slate-700 font-medium">{stage.stage}</span>
                     <span className="text-slate-600">
                       {fmt(stage.count)}
-                      {i > 0 && (
+                      {i > 0 && stage.conversion_rate !== null && (
                         <span className="ml-1 text-xs text-slate-600">
                           ({stage.conversion_rate}% conv.)
                         </span>
@@ -239,11 +324,12 @@ export default function AnalyticsPage() {
         <div className="bg-white rounded-xl p-5 border border-slate-200">
           <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-5">
             <BarChart3 className="w-5 h-5 text-cyan-600" /> Source Attribution
+            <span className="text-xs font-normal text-slate-500">bookings, {rangeLabel}</span>
           </h3>
           {channels.length === 0 ? (
             <div className="text-center py-8">
               <BarChart3 className="w-10 h-10 text-slate-700 mx-auto mb-2" />
-              <p className="text-slate-600 text-sm">No attribution data yet.</p>
+              <p className="text-slate-600 text-sm">No attributed bookings in this period.</p>
               <p className="text-slate-600 text-xs mt-1">
                 Data will appear once campaigns start driving traffic.
               </p>
@@ -286,6 +372,7 @@ export default function AnalyticsPage() {
       <div className="bg-white rounded-xl p-5 border border-slate-200">
         <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-5">
           <IndianRupee className="w-5 h-5 text-amber-600" /> Campaign Performance Summary
+          <span className="text-xs font-normal text-slate-500">all time — not affected by the date range</span>
         </h3>
         {!campaigns || campaigns.total_campaigns === 0 ? (
           <div className="text-center py-8">

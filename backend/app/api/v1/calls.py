@@ -7,6 +7,7 @@ These endpoints receive webhooks from the voice provider when:
 """
 
 import asyncio
+import hmac
 import logging
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -30,35 +31,55 @@ from app.models.call_log import CallDirection, CallLog, CallStatus
 from app.models.doctor import Doctor
 from app.services.call_handler import CallHandler, TwilioVoiceHandler, ExotelVoiceHandler
 from app.services.call_tracking import call_tracking_service
+from app.services.reporting_period import reporting_period
 
 logger = logging.getLogger(__name__)
 
-# --- Idempotency: dedupe Exotel callbacks by CallSid (in-memory LRU) ---
+# --- Idempotency for Exotel status callbacks ---
+# The authoritative guard is CallHandler.handle_call_completed (row lock +
+# final-status check, shared by all processes). This per-process LRU is only a
+# fast path, and a SID is remembered only after it was processed successfully
+# so a provider retry after a failure is still handled.
 _seen_call_sids: OrderedDict[str, bool] = OrderedDict()
 _SEEN_CALL_MAX = 2000
+_background_tasks: set[asyncio.Task] = set()
 
 
 def _is_duplicate_call_status(call_sid: str) -> bool:
-    """Check if we've already processed this call status callback."""
+    """Has this process already processed this call status callback?"""
+    return bool(call_sid) and call_sid in _seen_call_sids
+
+
+def _mark_call_status_processed(call_sid: str) -> None:
     if not call_sid:
-        return False
-    if call_sid in _seen_call_sids:
-        return True
+        return
     _seen_call_sids[call_sid] = True
     while len(_seen_call_sids) > _SEEN_CALL_MAX:
         _seen_call_sids.popitem(last=False)
-    return False
 
 router = APIRouter(prefix="/calls", tags=["calls"])
+
+
+def _mask_phone(phone: str | None) -> str:
+    """Keep only the last 4 digits of a phone number for logs."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    return f"***{digits[-4:]}" if digits else "-"
+
+
+def _unsigned_webhooks_allowed(provider: str) -> bool:
+    """Missing webhook credentials are tolerated only in local development."""
+    if settings.ENVIRONMENT == "development":
+        logger.warning("%s webhook credential not set — skipping verification (development only)", provider)
+        return True
+    logger.error("%s webhook credential not set — rejecting webhook", provider)
+    raise HTTPException(status_code=503, detail="Webhook verification not configured")
 
 
 async def verify_twilio_signature(request: Request) -> None:
     """Validate that the request genuinely came from Twilio."""
     auth_token = settings.TWILIO_AUTH_TOKEN
     if not auth_token:
-        logger.warning(
-            "TWILIO_AUTH_TOKEN is empty — skipping webhook signature verification (dev mode)"
-        )
+        _unsigned_webhooks_allowed("Twilio")
         return
 
     validator = RequestValidator(auth_token)
@@ -89,7 +110,7 @@ async def handle_incoming_call(
     called = form.get("To", "")
     call_sid = form.get("CallSid", "")
 
-    logger.info("Incoming call: %s → %s (SID: %s)", caller, called, call_sid)
+    logger.info("Incoming call (SID: %s)", call_sid)
 
     handler = CallHandler(db)
     call_log = await handler.handle_inbound_call(
@@ -99,14 +120,8 @@ async def handle_incoming_call(
     )
     await db.commit()
 
-    # Find doctor to forward to
-    result = await db.execute(
-        select(Doctor).where(
-            Doctor.whatsapp_number.contains(called[-10:])
-            | Doctor.phone.contains(called[-10:])
-        )
-    )
-    doctor = result.scalar_one_or_none()
+    # Find doctor to forward to (unique match only; shared numbers route nowhere)
+    doctor = await handler._find_doctor_by_phone(called)
 
     if doctor:
         twiml = TwilioVoiceHandler.generate_call_twiml(doctor)
@@ -145,7 +160,7 @@ async def handle_call_status(
     return {"status": "ok"}
 
 
-@router.post("/status/recording")
+@router.post("/status/recording", dependencies=[Depends(verify_twilio_signature)])
 async def handle_recording_ready(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -188,7 +203,7 @@ async def handle_incoming_sms(
     if not sender or not body:
         return Response(content="<Response></Response>", media_type="application/xml")
 
-    logger.info("Incoming SMS from %s to %s: %s", sender, to_number, body[:50])
+    logger.info("Incoming SMS received (%d chars)", len(body))
 
     # Find the doctor this number belongs to
     # Match on twilio_phone_number first (exact match), then whatsapp/phone
@@ -222,12 +237,15 @@ async def handle_incoming_sms(
     logger.info("Doctor lookup for %s: %s", to_number, doctor.clinic_name if doctor else "NOT FOUND")
 
     if doctor:
+        from app.services.ai_receptionist import AIReceptionist, HumanHandoffActive
         try:
-            from app.services.ai_receptionist import AIReceptionist
             receptionist = AIReceptionist(doctor, db)
             response_text = await receptionist.process_message(sender, body)
+        except HumanHandoffActive:
+            # Clinic staff are handling this patient: no automatic SMS reply.
+            return Response(content="<Response></Response>", media_type="application/xml")
         except Exception as exc:
-            logger.error("AI receptionist error: %s", exc)
+            logger.error("AI receptionist error: %s", type(exc).__name__)
             response_text = f"Thank you for reaching out to {doctor.clinic_name or 'our clinic'}. We'll get back to you shortly."
     else:
         response_text = "Thank you for your message. We'll get back to you shortly."
@@ -244,21 +262,22 @@ async def handle_incoming_sms(
 async def verify_exotel_signature(request: Request) -> None:
     """Validate that the request came from Exotel.
 
-    Checks:
-    1. CALL_PROVIDER must be 'exotel'
-    2. If EXOTEL_WEBHOOK_SECRET is configured, verifies it via query param or header
+    Exotel passthru/status callbacks carry no HMAC, so a shared secret is
+    configured in the callback URL (?secret=) or the x-exotel-secret header.
+    Fails closed outside development when EXOTEL_WEBHOOK_SECRET is unset.
     """
     if settings.CALL_PROVIDER != "exotel":
         raise HTTPException(status_code=403, detail="Exotel provider not configured")
-    # Verify webhook secret if configured
-    webhook_secret = getattr(settings, 'EXOTEL_WEBHOOK_SECRET', '') or ''
-    if webhook_secret:
-        provided_secret = request.query_params.get('secret', '') or request.headers.get('x-exotel-secret', '')
-        if provided_secret != webhook_secret:
-            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    webhook_secret = settings.EXOTEL_WEBHOOK_SECRET
+    if not webhook_secret:
+        _unsigned_webhooks_allowed("Exotel")
+        return
+    provided = request.headers.get("x-exotel-secret", "") or request.query_params.get("secret", "")
+    if not hmac.compare_digest(provided.encode(), webhook_secret.encode()):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
-@router.post("/exotel/incoming")
+@router.post("/exotel/incoming", dependencies=[Depends(verify_exotel_signature)])
 @limiter.limit("30/minute")
 async def handle_exotel_incoming_call(
     request: Request,
@@ -276,34 +295,25 @@ async def handle_exotel_incoming_call(
     parsed = ExotelVoiceHandler.parse_incoming_webhook(form_data)
 
     logger.info(
-        "Exotel incoming call: %s → %s (SID: %s)",
-        parsed["caller"], parsed["called"], parsed["call_sid"],
+        "Exotel incoming call (SID: %s)", parsed["call_sid"],
     )
 
     handler = CallHandler(db)
-    call_log = await handler.handle_inbound_call(
+    # Find the clinic first (unique number match, else single-clinic mode) so
+    # the call is logged against the clinic it is forwarded to.
+    doctor = await handler._find_doctor_by_phone(parsed["called"])
+    if not doctor:
+        doctors = (await db.execute(select(Doctor).limit(2))).scalars().all()
+        if len(doctors) == 1:
+            doctor = doctors[0]
+
+    await handler.handle_inbound_call(
         caller_phone=parsed["caller"],
         clinic_phone=parsed["called"],
         call_sid=parsed["call_sid"],
+        doctor_id=doctor.id if doctor else None,
     )
     await db.commit()
-
-    # Find doctor to forward to
-    clean_called = parsed["called"].replace("+", "").replace(" ", "")[-10:]
-    result = await db.execute(
-        select(Doctor).where(
-            Doctor.whatsapp_number.contains(clean_called)
-            | Doctor.phone.contains(clean_called)
-        )
-    )
-    doctor = result.scalar_one_or_none()
-
-    if not doctor:
-        # Try ExoPhone number match or single-clinic fallback
-        result = await db.execute(select(Doctor).limit(2))
-        doctors = result.scalars().all()
-        if len(doctors) == 1:
-            doctor = doctors[0]
 
     if doctor:
         response = ExotelVoiceHandler.generate_connect_response(doctor)
@@ -313,7 +323,7 @@ async def handle_exotel_incoming_call(
     return response
 
 
-@router.post("/exotel/status")
+@router.post("/exotel/status", dependencies=[Depends(verify_exotel_signature)])
 @limiter.limit("60/minute")
 async def handle_exotel_call_status(
     request: Request,
@@ -341,12 +351,15 @@ async def handle_exotel_call_status(
     )
 
     # Process in background — don't block the 200 response
-    asyncio.create_task(_process_call_status(
+    task = asyncio.create_task(_process_call_status(
         call_sid=call_sid,
         status=parsed["status"],
         duration=parsed["duration"],
         recording_url=parsed["recording_url"],
     ))
+    # Keep a reference so the task is not garbage-collected mid-flight.
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
     return {"status": "ok"}
 
@@ -361,14 +374,17 @@ async def _process_call_status(
     try:
         async with async_session_factory() as db:
             handler = CallHandler(db)
-            await handler.handle_call_completed(
+            call_log = await handler.handle_call_completed(
                 call_sid=call_sid,
                 status=status,
                 duration=duration,
                 recording_url=recording_url,
             )
-    except Exception:
-        logger.exception("Failed to process call status for SID=%s", call_sid)
+        if call_log is not None:
+            _mark_call_status_processed(call_sid)
+    except Exception as exc:
+        # Exception text can carry SQL parameters (phone numbers): type only.
+        logger.error("Failed to process call status for SID=%s: %s", call_sid, type(exc).__name__)
 
 
 # ---- Dashboard endpoints (protected) ----
@@ -409,36 +425,47 @@ async def list_call_logs(
     }
 
 
+# A call that never reached a person. When a WhatsApp follow-up is sent for a
+# missed call its status becomes WHATSAPP_TRIGGERED, so it must still count.
+MISSED_STATUSES = (CallStatus.MISSED, CallStatus.BUSY, CallStatus.VOICEMAIL, CallStatus.WHATSAPP_TRIGGERED)
+
+
 @router.get("/stats")
 async def call_stats(
-    days: int = Query(30, ge=7, le=365),
+    days: int = Query(30, ge=1, le=365),
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Call statistics — total, answered, missed, recovered via WhatsApp."""
-    from datetime import timedelta
-    since = func.now() - timedelta(days=days)
+    """Call statistics for the last ``days`` clinic-local days (today included)."""
+    period = reporting_period(days)
 
     result = await db.execute(
-        select(CallLog).where(
-            and_(CallLog.doctor_id == doctor.id, CallLog.created_at >= since)
+        select(CallLog.status, CallLog.whatsapp_followup_sent).where(
+            and_(
+                CallLog.doctor_id == doctor.id,
+                CallLog.created_at >= period.start_utc,
+                CallLog.created_at < period.end_utc,
+            )
         )
     )
-    logs = result.scalars().all()
+    logs = result.all()
 
     total = len(logs)
-    answered = sum(1 for cl in logs if cl.status == CallStatus.ANSWERED)
-    missed = sum(1 for cl in logs if cl.status in (CallStatus.MISSED, CallStatus.BUSY))
-    recovered = sum(1 for cl in logs if cl.whatsapp_followup_sent)
+    answered = sum(1 for status, _ in logs if status == CallStatus.ANSWERED)
+    missed = sum(1 for status, _ in logs if status in MISSED_STATUSES)
+    followed_up = sum(1 for status, sent in logs if sent and status in MISSED_STATUSES)
 
     return {
-        "period_days": days,
+        **period.as_dict(),
         "total_calls": total,
         "answered": answered,
         "missed": missed,
-        "recovered_via_whatsapp": recovered,
-        "recovery_rate": round(recovered / missed * 100, 1) if missed > 0 else 0,
-        "answer_rate": round(answered / total * 100, 1) if total > 0 else 0,
+        # A follow-up message was sent; this is not proof the patient booked.
+        "whatsapp_followup_sent": followed_up,
+        "recovered_via_whatsapp": followed_up,
+        "followup_rate": round(followed_up / missed * 100, 1) if missed > 0 else None,
+        "recovery_rate": round(followed_up / missed * 100, 1) if missed > 0 else None,
+        "answer_rate": round(answered / total * 100, 1) if total > 0 else None,
     }
 
 

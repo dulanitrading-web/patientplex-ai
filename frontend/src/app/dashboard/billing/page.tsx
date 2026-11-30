@@ -10,6 +10,7 @@ import {
   Building2,
   CheckCircle2,
   ArrowRight,
+  Info,
 } from "lucide-react";
 import { getSubscription, getBillingPlans, startTrial } from "@/lib/api";
 
@@ -93,6 +94,22 @@ export default function BillingPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Billing & Subscription</h1>
         <p className="text-slate-600 text-sm mt-1">Manage your plan, usage, and billing.</p>
+      </div>
+
+      {/* Payments are deferred: be explicit instead of offering a checkout that cannot work. */}
+      <div
+        role="status"
+        data-testid="payments-unavailable"
+        className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 flex items-start gap-3"
+      >
+        <Info className="w-5 h-5 shrink-0 mt-0.5" />
+        <div>
+          <p className="font-semibold">Online payments are not available yet</p>
+          <p className="mt-0.5">
+            Paid plans can&apos;t be purchased in the app right now. To join the pilot or change your plan,
+            contact our team and we&apos;ll set it up for you.
+          </p>
+        </div>
       </div>
 
       {/* No Subscription CTA */}

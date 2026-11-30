@@ -37,9 +37,14 @@ async def google_ads_webhook(request: Request, db: AsyncSession = Depends(get_db
     - BUDGET_EXHAUSTED: daily or total budget reached
     - AD_DISAPPROVED: ad failed policy review
     """
-    # Verify webhook secret — reject unauthenticated calls
-    webhook_secret = request.headers.get("x-webhook-secret", "") or request.query_params.get("secret", "")
-    if not webhook_secret or webhook_secret != settings.SECRET_KEY:
+    # Dedicated shared secret, header only. This previously compared against the
+    # JWT SECRET_KEY and accepted it in the query string, which put the token
+    # signing key into every caller's URL and proxy/access logs.
+    expected_secret = settings.GOOGLE_ADS_WEBHOOK_SECRET
+    if not expected_secret:
+        raise HTTPException(status_code=503, detail="Webhook verification not configured")
+    provided = request.headers.get("x-webhook-secret", "")
+    if not provided or not hmac.compare_digest(provided.encode(), expected_secret.encode()):
         logger.warning("Google Ads webhook rejected: invalid or missing secret")
         raise HTTPException(status_code=401, detail="Unauthorized webhook call")
 
@@ -58,9 +63,9 @@ async def google_ads_webhook(request: Request, db: AsyncSession = Depends(get_db
             logger.warning("Unknown Google Ads event type: %s", event_type)
 
     except Exception as exc:
-        logger.error("Google Ads webhook processing error: %s", exc)
+        logger.error("Google Ads webhook processing error: %s", type(exc).__name__)
         # Return 200 to prevent retries for non-transient errors
-        return {"status": "error", "message": str(exc)}
+        return {"status": "error"}
 
     return {"status": "ok"}
 
@@ -122,6 +127,18 @@ async def _handle_google_ad_disapproved(body: dict, db: AsyncSession):
 # Meta Marketing API webhooks
 # ──────────────────────────────────────────────────────────
 
+def _verify_meta_marketing_signature(raw_body: bytes, signature_header: str) -> None:
+    """Check X-Hub-Signature-256 against META_APP_SECRET. Fails closed."""
+    app_secret = settings.META_APP_SECRET
+    if not app_secret:
+        raise HTTPException(status_code=503, detail="Webhook verification not configured")
+    if not signature_header.startswith("sha256="):
+        raise HTTPException(status_code=403, detail="Invalid webhook signature")
+    expected = hmac.new(app_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature_header[7:], expected):
+        raise HTTPException(status_code=403, detail="Invalid webhook signature")
+
+
 @router.get("/meta")
 async def meta_webhook_verify(
     hub_mode: str = Query(alias="hub.mode"),
@@ -129,7 +146,13 @@ async def meta_webhook_verify(
     hub_challenge: str = Query(alias="hub.challenge"),
 ):
     """Meta webhook subscription verification (GET)."""
-    if hub_mode == "subscribe" and hub_verify_token == settings.WHATSAPP_VERIFY_TOKEN:
+    expected = settings.WHATSAPP_VERIFY_TOKEN
+    if (
+        hub_mode == "subscribe"
+        and expected
+        and hmac.compare_digest(hub_verify_token.encode(), expected.encode())
+        and hub_challenge.isdigit()
+    ):
         logger.info("Meta webhook verified")
         return int(hub_challenge)
     raise HTTPException(status_code=403, detail="Verification failed")
@@ -142,7 +165,12 @@ async def meta_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     Events:
     - ad_account changes: status, spend limit
     - campaign changes: status, budget, delivery
+
+    Unsigned requests are rejected: this handler changes campaign status for
+    whichever clinic owns the referenced platform campaign id.
     """
+    raw_body = await request.body()
+    _verify_meta_marketing_signature(raw_body, request.headers.get("X-Hub-Signature-256", ""))
     body = await request.json()
     entries = body.get("entry", [])
 
@@ -198,38 +226,21 @@ async def _handle_meta_account_change(value: dict, db: AsyncSession):
 
 @router.post("/whatsapp/status")
 async def whatsapp_status_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """Handle WhatsApp Cloud API message status updates.
+    """Legacy WhatsApp status callback.
 
-    Statuses: sent, delivered, read, failed
+    Meta delivers statuses to the app's single callback URL
+    (/api/v1/whatsapp/webhook), which records them. This route stays for
+    any configuration that still points here, with the same signature check.
     """
-    body = await request.json()
-    entries = body.get("entry", [])
+    from app.api.v1.whatsapp import verify_meta_signature
+    from app.services.whatsapp_delivery import apply_statuses, extract_statuses
 
-    for entry in entries:
-        changes = entry.get("changes", [])
-        for change in changes:
-            value = change.get("value", {})
-            statuses = value.get("statuses", [])
-
-            for status in statuses:
-                msg_id = status.get("id")
-                msg_status = status.get("status")  # sent, delivered, read, failed
-                recipient = status.get("recipient_id")
-                timestamp = status.get("timestamp")
-
-                logger.info(
-                    "WhatsApp status: msg=%s status=%s recipient=%s",
-                    msg_id, msg_status, recipient,
-                )
-
-                if msg_status == "failed":
-                    errors = status.get("errors", [])
-                    error_msg = errors[0].get("message", "Unknown") if errors else "Unknown"
-                    logger.error("WhatsApp message failed: %s — %s", msg_id, error_msg)
-                    # TODO: Retry or notify doctor
-
-                # TODO: Update conversation record with delivery status
-
+    await verify_meta_signature(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    await apply_statuses(db, extract_statuses(body))
     return {"status": "ok"}
 
 
@@ -254,20 +265,21 @@ async def razorpay_webhook(
     """
     body_bytes = await request.body()
 
-    # Verify webhook signature — MANDATORY when secret is configured
-    webhook_secret = getattr(settings, 'RAZORPAY_WEBHOOK_SECRET', '') or settings.RAZORPAY_KEY_SECRET
-    if webhook_secret:
-        if not x_razorpay_signature:
-            logger.warning("Razorpay webhook rejected: missing signature header")
-            raise HTTPException(status_code=401, detail="Missing webhook signature")
-        expected = hmac.new(
-            webhook_secret.encode(),
-            body_bytes,
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(expected, x_razorpay_signature):
-            logger.warning("Invalid Razorpay webhook signature")
-            raise HTTPException(status_code=400, detail="Invalid signature")
+    # Verify webhook signature — always mandatory (fails closed when unset).
+    webhook_secret = settings.RAZORPAY_WEBHOOK_SECRET
+    if not webhook_secret:
+        raise HTTPException(status_code=503, detail="Payment webhook not configured")
+    if not x_razorpay_signature:
+        logger.warning("Razorpay webhook rejected: missing signature header")
+        raise HTTPException(status_code=401, detail="Missing webhook signature")
+    expected = hmac.new(
+        webhook_secret.encode(),
+        body_bytes,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, x_razorpay_signature):
+        logger.warning("Invalid Razorpay webhook signature")
+        raise HTTPException(status_code=400, detail="Invalid signature")
 
     body = await request.json()
     event = body.get("event")

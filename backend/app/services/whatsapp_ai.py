@@ -1,15 +1,19 @@
 """
 WhatsApp AI Auto-Reply Service.
 
-Handles incoming patient messages with AI-generated responses.
-Supports: OpenAI, Groq, Together.ai, or any OpenAI-compatible API.
+Handles incoming patient messages with AI-generated responses through the
+shared provider service (app.services.ai, selected by AI_PROVIDER).
 Covers appointment booking, treatment enquiries, clinic info, and follow-ups.
+
+Not currently wired to a route: the live WhatsApp/SMS path uses
+app.services.ai_receptionist.AIReceptionist.
 """
 
 import logging
-import os
 import re
 from typing import Dict, Optional
+
+from app.services import ai
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +32,6 @@ def _sanitize_message(text: str) -> str:
     # Remove control characters (keep newlines and basic whitespace)
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     return text.strip()
-
-# AI setup — supports multiple providers
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-FREE_LLM_API_KEY = os.getenv("FREE_LLM_API_KEY", "")
-FREE_LLM_BASE_URL = os.getenv("FREE_LLM_BASE_URL", "")
-FREE_LLM_MODEL = os.getenv("FREE_LLM_MODEL", "llama-3.3-70b-versatile")
 
 SYSTEM_PROMPT = """Tu Riya hai — {clinic_name} ki friendly receptionist. Tu hamesha HINGLISH mein baat karti hai (Hindi + English mixed, jaise ek real receptionist Indore mein bolti hai). KABHI pure English mein mat bol. Hamesha natural, warm aur helpful reh.
 
@@ -69,41 +67,9 @@ Rules:
 class WhatsAppAI:
     """AI-powered auto-reply for WhatsApp patient messages."""
 
-    def __init__(self):
-        self.openai_client = None
-        self._initialize()
-
-    def _initialize(self):
-        # Try free LLM first (saves credits), then OpenAI
-        if FREE_LLM_API_KEY and FREE_LLM_BASE_URL:
-            try:
-                from openai import AsyncOpenAI
-                self.openai_client = AsyncOpenAI(
-                    api_key=FREE_LLM_API_KEY,
-                    base_url=FREE_LLM_BASE_URL,
-                )
-                self._model = FREE_LLM_MODEL
-                logger.info("WhatsApp AI initialized with free LLM (%s)", FREE_LLM_MODEL)
-            except ImportError:
-                logger.error("openai package not installed")
-            except Exception as e:
-                logger.error(f"Free LLM init failed: {e}")
-        elif OPENAI_API_KEY:
-            try:
-                from openai import AsyncOpenAI
-                self.openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY)
-                self._model = "gpt-4o-mini"
-                logger.info("WhatsApp AI initialized with OpenAI")
-            except ImportError:
-                logger.error("openai package not installed")
-            except Exception as e:
-                logger.error(f"OpenAI init failed: {e}")
-        else:
-            logger.warning("No AI API key set (FREE_LLM_API_KEY or OPENAI_API_KEY) — AI replies use rule-based fallback")
-
     @property
     def is_active(self) -> bool:
-        return self.openai_client is not None
+        return ai.configured()
 
     async def generate_reply(
         self,
@@ -135,35 +101,25 @@ class WhatsAppAI:
                 treatments=clinic_info.get("treatments", "General consultations"),
             )
 
-        messages = [{"role": "system", "content": system}]
-
-        # Add conversation history for context
-        if conversation_history:
-            for msg in conversation_history[-6:]:  # Last 6 messages for context
-                messages.append({
-                    "role": "user" if msg["from"] == "patient" else "assistant",
-                    "content": msg["text"],
-                })
+        history = [
+            {
+                "role": "user" if msg.get("from") == "patient" else "assistant",
+                "content": msg.get("text", ""),
+            }
+            for msg in (conversation_history or [])[-6:]  # Last 6 messages for context
+        ]
 
         # Sanitize patient input to prevent prompt injection
         patient_message = _sanitize_message(patient_message)
         if not patient_message:
             return self._fallback_reply("")
 
-        messages.append({"role": "user", "content": patient_message})
-
         try:
-            response = await self.openai_client.chat.completions.create(
-                model=getattr(self, '_model', 'gpt-4o-mini'),  # Uses free model or OpenAI
-                messages=messages,
-                max_tokens=300,
-                temperature=0.7,
-            )
-            reply = response.choices[0].message.content.strip()
-            logger.info(f"AI reply generated ({len(reply)} chars)")
+            reply = await ai.generate_text(system, patient_message, history=history)
+            logger.info("AI reply generated (%d chars)", len(reply))
             return reply
-        except Exception as e:
-            logger.error(f"AI reply generation failed: {e}")
+        except ai.AIProviderError as e:
+            logger.error("AI reply generation failed: kind=%s", e.kind)
             return self._fallback_reply(patient_message)
 
     def _fallback_reply(self, message: str) -> str:

@@ -246,17 +246,17 @@ class RazorpayService:
     # === WEBHOOK ===
 
     def verify_webhook_signature(self, body: bytes, signature: str) -> bool:
-        """Verify Razorpay webhook signature."""
+        """Verify Razorpay webhook signature. Fails closed when no secret is set."""
         if not self.webhook_secret:
-            logger.warning("RAZORPAY_WEBHOOK_SECRET not set — skipping verification")
-            return True
+            logger.warning("RAZORPAY_WEBHOOK_SECRET not set — rejecting webhook")
+            return False
 
         expected = hmac.new(
             self.webhook_secret.encode("utf-8"),
             body,
             hashlib.sha256,
         ).hexdigest()
-        return hmac.compare_digest(expected, signature)
+        return bool(signature) and hmac.compare_digest(expected, signature)
 
     def process_webhook_event(self, event_type: str, payload: Dict) -> Dict:
         """Process a Razorpay webhook event."""

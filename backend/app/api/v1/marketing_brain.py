@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
@@ -159,67 +159,100 @@ async def bidding_strategy_guide(
 
 
 # ─── Legacy endpoints ───
+# These take a clinic id in the path. They previously had no authentication at
+# all; the path id must now match the caller's own clinic (404 otherwise).
+
+
+def _own_clinic(doctor_id: UUID, doctor: Doctor) -> UUID:
+    if doctor_id != doctor.id:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    return doctor.id
+
 
 @router.get("/health-score/{doctor_id}")
-async def clinic_health_score(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def clinic_health_score(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Get the overall marketing health score for a clinic."""
-    return await brain.get_clinic_health_score(doctor_id, db)
+    return await brain.get_clinic_health_score(_own_clinic(doctor_id, doctor), db)
 
 
 @router.post("/optimize-budget/{doctor_id}")
-async def optimize_budget(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def optimize_budget(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Run budget allocation optimization across all ad channels."""
-    return await brain.optimize_budget_allocation(doctor_id, db)
+    return await brain.optimize_budget_allocation(_own_clinic(doctor_id, doctor), db)
 
 
 @router.get("/patient-persona/{doctor_id}")
-async def patient_persona(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def patient_persona(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Get the AI-built patient persona for targeting."""
-    return await brain.build_patient_persona(doctor_id, db)
+    return await brain.build_patient_persona(_own_clinic(doctor_id, doctor), db)
 
 
 @router.post("/optimize-bids/{doctor_id}")
-async def optimize_bids(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def optimize_bids(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Run real-time bid optimization."""
-    return await brain.optimize_bids(doctor_id, db)
+    return await brain.optimize_bids(_own_clinic(doctor_id, doctor), db)
 
 
 @router.post("/optimize-creatives/{doctor_id}/{campaign_id}")
-async def optimize_creatives(doctor_id: UUID, campaign_id: UUID, db: AsyncSession = Depends(get_db)):
+async def optimize_creatives(
+    doctor_id: UUID, campaign_id: UUID,
+    doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Run creative A/B test optimization for a campaign."""
-    return await brain.optimize_creatives(doctor_id, campaign_id, db)
+    from app.api.v1.campaigns import _get_campaign
+    owner_id = _own_clinic(doctor_id, doctor)
+    await _get_campaign(campaign_id, owner_id, db)  # 404 unless the campaign is ours
+    return await brain.optimize_creatives(owner_id, campaign_id, db)
 
 
 @router.get("/anomalies/{doctor_id}")
-async def detect_anomalies(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def detect_anomalies(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Detect performance anomalies across all channels."""
-    return await brain.detect_anomalies(doctor_id, db)
+    return await brain.detect_anomalies(_own_clinic(doctor_id, doctor), db)
 
 
 @router.get("/competitors/{doctor_id}")
 async def analyze_competitors(
-    doctor_id: int,
+    doctor_id: UUID,
     location: str = "Mumbai",
     specialty: str = "dental",
+    doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """Analyze competitor ad strategies in the local market."""
-    return await brain.analyze_competitors(doctor_id, location, specialty, db)
+    return await brain.analyze_competitors(_own_clinic(doctor_id, doctor), location, specialty, db)
 
 
 @router.get("/forecast/{doctor_id}")
-async def forecast(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def forecast(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Predict next month's patient volume and revenue."""
-    return await brain.predict_monthly_performance(doctor_id, db)
+    return await brain.predict_monthly_performance(_own_clinic(doctor_id, doctor), db)
 
 
 @router.post("/daily-optimization/{doctor_id}")
-async def daily_optimization(doctor_id: UUID, db: AsyncSession = Depends(get_db)):
+async def daily_optimization(
+    doctor_id: UUID, doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Run the full daily optimization cycle."""
-    return await brain.run_daily_optimization(doctor_id, db)
+    return await brain.run_daily_optimization(_own_clinic(doctor_id, doctor), db)
 
 
 @router.post("/patient-journey/{doctor_id}")
-async def patient_journey(doctor_id: int, phone: str, db: AsyncSession = Depends(get_db)):
+async def patient_journey(
+    doctor_id: UUID, phone: str,
+    doctor: Doctor = Depends(get_current_doctor), db: AsyncSession = Depends(get_db),
+):
     """Orchestrate the patient journey across all channels."""
-    return await brain.orchestrate_patient_journey(doctor_id, phone, db)
+    return await brain.orchestrate_patient_journey(_own_clinic(doctor_id, doctor), phone, db)

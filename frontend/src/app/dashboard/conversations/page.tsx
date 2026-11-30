@@ -7,6 +7,7 @@ import {
   ChevronRight, Clock, CheckCircle2, Phone,
 } from "lucide-react";
 import { getConversations, getConversation } from "@/lib/api";
+import DeliveryProblems from "@/components/whatsapp/DeliveryProblems";
 
 interface ConversationSummary {
   id: string;
@@ -81,6 +82,8 @@ export default function ConversationsPage() {
         <h1 className="text-lg font-bold text-slate-900">WhatsApp Conversations</h1>
         <span className="text-sm text-slate-600 ml-2">{conversations.length} total</span>
       </div>
+
+      <DeliveryProblems />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 h-[calc(100vh-200px)]">
         {/* Conversation List */}

@@ -219,6 +219,62 @@
 
 ---
 
+## 7. Google Analytics 4 reporting
+
+The GA4 Analytics page reads the **Google Analytics Data API** (`v1beta`,
+`batchRunReports` / `runRealtimeReport`), which needs an OAuth access token
+with scope `https://www.googleapis.com/auth/analytics.readonly`. The backend
+mints and renews that token itself from a service account key. **Do not paste
+an access token** into `GA4_OAUTH_TOKEN`: it expires after about an hour.
+
+### Setup Steps (service account — recommended)
+
+1. **Google Cloud Console → IAM & Admin → Service Accounts**
+   (https://console.cloud.google.com/iam-admin/serviceaccounts)
+   - Pick (or create) the project, click **Create service account**
+     (e.g. `ga4-reader`). No project roles are needed.
+   - Open the account → **Keys → Add key → Create new key → JSON**.
+     Download the file and note its `client_email`.
+2. **Google Cloud Console → APIs & Services → Library**
+   (https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com)
+   - In the **same project**, enable **Google Analytics Data API**.
+3. **Google Analytics → Admin → (Property) Property access management**
+   - **+ → Add users**, paste the service account `client_email`,
+     role **Viewer**, untick "Notify new users", **Add**.
+4. **Google Analytics → Admin → Property details**
+   - Copy the numeric **Property ID** (not the `G-XXXX` measurement ID).
+5. **Render → backend service → Environment**
+   - `GA4_PROPERTY_ID` = numeric property ID
+   - `GA4_SERVICE_ACCOUNT_JSON` = contents of the key file (the JSON itself,
+     or its base64 encoding: `base64 -w0 key.json`)
+   - **Delete** `GA4_OAUTH_TOKEN` if present.
+   - Save; Render redeploys.
+6. Open **Dashboard → GA4 Analytics** and press **Refresh**. If something is
+   wrong, the page shows the state and the fix:
+   - `not_configured` — lists the missing variable names.
+   - `permission_denied` (`api_disabled`) — step 2 not done, or done in a
+     different project from the key.
+   - `permission_denied` (`no_property_access`) — step 3 not done, or
+     `GA4_PROPERTY_ID` is a different property.
+   - `credential_invalid` — key deleted/disabled or malformed JSON; create a
+     new key (step 1) and replace `GA4_SERVICE_ACCOUNT_JSON`.
+   - `credential_expired` — legacy `GA4_OAUTH_TOKEN`, or a revoked refresh token.
+   - `provider_error` — Google outage or quota; retry later.
+
+### Alternative: OAuth refresh token
+
+Set `GA4_OAUTH_REFRESH_TOKEN` (issued to the existing `GOOGLE_CLIENT_ID` /
+`GOOGLE_CLIENT_SECRET` with the `analytics.readonly` scope and
+`access_type=offline`). Refresh tokens of OAuth clients in "Testing"
+publishing status expire after 7 days, so prefer the service account.
+
+### Current Status
+- Measurement Protocol event tracking: `GA4_MEASUREMENT_ID` + `GA4_API_SECRET`.
+- Reporting: needs `GA4_PROPERTY_ID` + `GA4_SERVICE_ACCOUNT_JSON`.
+- The property is platform-wide: every clinic account sees the same GA4 property.
+
+---
+
 ## Environment Variables Checklist
 
 | Variable | Required | Set on Render |
@@ -243,3 +299,6 @@
 | RAZORPAY_KEY_SECRET | For payments | ❓ |
 | CLAUDE_API_KEY | For AI features | ✅ |
 | REDIS_URL | For caching | ❌ (no Redis) |
+| GA4_PROPERTY_ID | For GA4 reporting | ❓ |
+| GA4_SERVICE_ACCOUNT_JSON | For GA4 reporting | ❌ |
+| GA4_OAUTH_TOKEN | Legacy — delete | ⚠️ ignored by main e8ea67c; expires hourly |

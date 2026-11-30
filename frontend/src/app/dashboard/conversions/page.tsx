@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   ArrowLeft, TrendingUp, Loader2, BarChart3, MousePointerClick,
-  Globe, Phone, MessageCircle, UserCheck, Calendar, CheckCircle2, Users,
+  Globe, Phone, MessageCircle, UserCheck, Calendar, CheckCircle2, Users, AlertTriangle,
 } from "lucide-react";
 import { getConversionFunnel, getConversionAttribution } from "@/lib/api";
 
@@ -16,11 +16,11 @@ interface FunnelStage {
 
 interface AttributionChannel {
   channel: string;
-  leads: number;
-  appointments: number;
-  conversion_rate: number;
-  spend?: number;
-  cost_per_lead?: number;
+  ad_clicks: number;
+  enquiries: number;
+  bookings: number;
+  attended: number;
+  events: number;
 }
 
 const STAGE_LABELS: Record<string, string> = {
@@ -90,41 +90,82 @@ const PERIOD_OPTIONS = [
   { label: "90 days", value: 90 },
 ];
 
-function formatINR(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 0,
-  }).format(amount);
+const ENQUIRY_STAGES = ["WHATSAPP_STARTED", "CALL_ATTEMPTED"];
+
+function channelLabel(ch: string): string {
+  const known: Record<string, string> = {
+    google_ads: "Google Ads",
+    meta_ads: "Meta Ads",
+    whatsapp: "WhatsApp",
+    organic: "Organic",
+    direct: "Direct",
+    call: "Phone call",
+  };
+  return known[ch] || ch.replace(/_/g, " ");
 }
+
+/** Pivot the backend's {channel: {stage: count}} into table rows. */
+function toAttributionRows(byChannel: Record<string, Record<string, number>>): AttributionChannel[] {
+  return Object.entries(byChannel)
+    .map(([channel, stages]) => ({
+      channel,
+      ad_clicks: stages.AD_CLICK || 0,
+      enquiries: ENQUIRY_STAGES.reduce((n, s) => n + (stages[s] || 0), 0),
+      bookings: stages.BOOKING_CONFIRMED || 0,
+      attended: stages.PATIENT_ATTENDED || 0,
+      events: Object.values(stages).reduce((n, c) => n + c, 0),
+    }))
+    .sort((a, b) => b.events - a.events);
+}
+
+type LoadState = "loading" | "ok" | "error";
 
 export default function ConversionsPage() {
   const [funnel, setFunnel] = useState<FunnelStage[]>([]);
   const [attribution, setAttribution] = useState<AttributionChannel[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [funnelState, setFunnelState] = useState<LoadState>("loading");
+  const [attrState, setAttrState] = useState<LoadState>("loading");
+  const [period, setPeriod] = useState<{ start: string; end: string; tz: string } | null>(null);
   const [days, setDays] = useState(30);
+  const seq = useRef(0);
 
-  useEffect(() => { load(); }, [days]);
-
-  async function load() {
-    setLoading(true);
-    try {
-      const [funnelData, attrData] = await Promise.allSettled([
-        getConversionFunnel(days),
-        getConversionAttribution(days),
-      ]);
-      if (funnelData.status === "fulfilled") {
-        setFunnel(funnelData.value.stages || funnelData.value.funnel || []);
-      }
-      if (attrData.status === "fulfilled") {
-        setAttribution(attrData.value.channels || attrData.value.attribution || []);
-      }
-    } finally {
-      setLoading(false);
+  const load = useCallback(async (d: number) => {
+    const mine = ++seq.current;
+    // Never show the previous range's numbers while (or after failing) loading this one.
+    setFunnelState("loading");
+    setAttrState("loading");
+    setFunnel([]);
+    setAttribution([]);
+    const [funnelData, attrData] = await Promise.allSettled([
+      getConversionFunnel(d),
+      getConversionAttribution(d),
+    ]);
+    if (mine !== seq.current) return;
+    if (funnelData.status === "fulfilled" && Array.isArray(funnelData.value.funnel)) {
+      setFunnel(funnelData.value.funnel);
+      setFunnelState("ok");
+      setPeriod({
+        start: funnelData.value.period_start,
+        end: funnelData.value.period_end,
+        tz: funnelData.value.timezone,
+      });
+    } else {
+      setFunnelState("error");
     }
-  }
+    if (attrData.status === "fulfilled" && attrData.value.by_channel) {
+      setAttribution(toAttributionRows(attrData.value.by_channel));
+      setAttrState("ok");
+    } else {
+      setAttrState("error");
+    }
+  }, []);
 
-  const maxCount = funnel.length > 0 ? Math.max(...funnel.map((s) => s.count), 1) : 1;
+  useEffect(() => {
+    load(days);
+  }, [days, load]);
+
+  const tracked = funnel.filter((s) => s.count > 0);
+  const maxCount = tracked.length > 0 ? Math.max(...tracked.map((s) => s.count), 1) : 1;
 
   return (
     <div className="space-y-6">
@@ -133,11 +174,17 @@ export default function ConversionsPage() {
         <Link href="/dashboard" className="text-slate-600 hover:text-slate-900 transition-colors">
           <ArrowLeft className="w-5 h-5" />
         </Link>
-        <h1 className="text-xl font-bold text-slate-900">Conversion Funnel</h1>
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Tracked Patient Journey</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Events recorded by PatientPlex (website, WhatsApp, calls, bookings) — not the conversions
+            Google/Meta report, which are on the Campaigns page.
+          </p>
+        </div>
       </div>
 
       {/* Period Filter */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap">
         <BarChart3 className="w-4 h-4 text-slate-600" />
         {PERIOD_OPTIONS.map((p) => (
           <button key={p.value} onClick={() => setDays(p.value)}
@@ -149,112 +196,100 @@ export default function ConversionsPage() {
             {p.label}
           </button>
         ))}
+        {period && funnelState === "ok" && (
+          <span className="text-xs text-slate-400">
+            {period.start} → {period.end} ({period.tz})
+          </span>
+        )}
       </div>
 
-      {loading ? (
+      {(funnelState === "error" || attrState === "error") && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">
+            Could not load {funnelState === "error" && attrState === "error" ? "the funnel or attribution" : funnelState === "error" ? "the funnel" : "source attribution"}. No figures are shown for that section.
+          </span>
+          <button onClick={() => load(days)} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
+
+      {funnelState === "loading" ? (
         <div className="flex justify-center py-12">
           <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
         </div>
-      ) : funnel.length === 0 ? (
+      ) : funnelState === "error" ? null : tracked.length === 0 ? (
         <div className="bg-white rounded-xl p-8 text-center border border-slate-200">
           <TrendingUp className="w-10 h-10 text-slate-700 mx-auto mb-2" />
-          <p className="text-slate-500">No funnel data yet.</p>
-          <p className="text-slate-600 text-xs mt-1">Data will appear once patients start interacting.</p>
+          <p className="text-slate-700 font-medium">0 tracked events in this period</p>
+          <p className="text-slate-600 text-xs mt-1">Events appear once patients click, message, call or book.</p>
         </div>
       ) : (
-        <>
-          {/* Funnel Visualization */}
-          <div className="bg-white rounded-xl border border-slate-200 p-6">
-            <h2 className="text-sm font-semibold text-slate-900 mb-4">Patient Journey Funnel</h2>
-            <div className="space-y-3">
-              {funnel.map((stage, i) => {
-                const widthPct = Math.max((stage.count / maxCount) * 100, 8);
-                return (
-                  <div key={stage.stage} className="flex items-center gap-3">
-                    <div className="w-36 shrink-0 flex items-center gap-2 text-sm text-slate-500">
-                      <span className="text-slate-600">{STAGE_ICONS[stage.stage]}</span>
-                      <span className="truncate">{STAGE_LABELS[stage.stage] || stage.stage}</span>
-                    </div>
-                    <div className="flex-1 relative">
-                      <div className="h-8 bg-slate-50 rounded-lg w-full absolute" />
-                      <div
-                        className={`h-8 rounded-lg ${STAGE_COLORS[i % STAGE_COLORS.length]} flex items-center px-3 transition-all duration-500 relative`}
-                        style={{ width: `${widthPct}%` }}
-                      >
-                        <span className="text-slate-900 text-sm font-semibold whitespace-nowrap">
-                          {stage.count}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="w-16 text-right shrink-0">
-                      {stage.conversion_rate !== null && stage.conversion_rate !== undefined ? (
-                        <span className="text-xs text-slate-600">{stage.conversion_rate}%</span>
-                      ) : (
-                        <span className="text-xs text-slate-700">-</span>
-                      )}
+        <div className="bg-white rounded-xl border border-slate-200 p-6">
+          <h2 className="text-sm font-semibold text-slate-900 mb-4">Patient Journey Funnel</h2>
+          <div className="space-y-3">
+            {tracked.map((stage, i) => {
+              const widthPct = Math.max((stage.count / maxCount) * 100, 8);
+              return (
+                <div key={stage.stage} className="flex items-center gap-3">
+                  <div className="w-36 shrink-0 flex items-center gap-2 text-sm text-slate-500">
+                    <span className="text-slate-600">{STAGE_ICONS[stage.stage]}</span>
+                    <span className="truncate">{STAGE_LABELS[stage.stage] || stage.stage}</span>
+                  </div>
+                  <div className="flex-1 relative">
+                    <div className="h-8 bg-slate-50 rounded-lg w-full absolute" />
+                    <div
+                      className={`h-8 rounded-lg ${STAGE_COLORS[i % STAGE_COLORS.length]} flex items-center px-3 transition-all duration-500 relative`}
+                      style={{ width: `${widthPct}%` }}
+                    >
+                      <span className="text-slate-900 text-sm font-semibold whitespace-nowrap">
+                        {stage.count}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-            <div className="mt-3 text-xs text-slate-600 text-right">
-              Conversion rate shown is from previous stage
-            </div>
+                </div>
+              );
+            })}
           </div>
+          <div className="mt-3 text-xs text-slate-600 text-right">
+            Event counts per stage; stages with no events are hidden.
+          </div>
+        </div>
+      )}
 
-          {/* Attribution Breakdown */}
-          {attribution.length > 0 && (
-            <div className="bg-white rounded-xl border border-slate-200 p-6">
-              <h2 className="text-sm font-semibold text-slate-900 mb-4">Source Attribution</h2>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200">
-                      <th className="text-left py-2 pr-4 text-slate-600 font-medium">Channel</th>
-                      <th className="text-right py-2 px-3 text-slate-600 font-medium">Leads</th>
-                      <th className="text-right py-2 px-3 text-slate-600 font-medium">Appointments</th>
-                      <th className="text-right py-2 px-3 text-slate-600 font-medium">Conv. Rate</th>
-                      {attribution.some((a) => a.spend != null) && (
-                        <th className="text-right py-2 px-3 text-slate-600 font-medium">Spend</th>
-                      )}
-                      {attribution.some((a) => a.cost_per_lead != null) && (
-                        <th className="text-right py-2 pl-3 text-slate-600 font-medium">CPL</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {attribution.map((ch) => (
-                      <tr key={ch.channel} className="border-b border-slate-100 hover:bg-slate-100">
-                        <td className="py-2.5 pr-4 font-medium text-slate-900">{ch.channel}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-700">{ch.leads}</td>
-                        <td className="py-2.5 px-3 text-right text-slate-700">{ch.appointments}</td>
-                        <td className="py-2.5 px-3 text-right">
-                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                            ch.conversion_rate >= 20 ? "bg-emerald-50 text-emerald-600" :
-                            ch.conversion_rate >= 10 ? "bg-amber-50 text-amber-600" :
-                            "bg-red-50 text-red-600"
-                          }`}>
-                            {ch.conversion_rate}%
-                          </span>
-                        </td>
-                        {attribution.some((a) => a.spend != null) && (
-                          <td className="py-2.5 px-3 text-right text-slate-700">
-                            {ch.spend != null ? formatINR(ch.spend) : "-"}
-                          </td>
-                        )}
-                        {attribution.some((a) => a.cost_per_lead != null) && (
-                          <td className="py-2.5 pl-3 text-right text-slate-700">
-                            {ch.cost_per_lead != null ? formatINR(ch.cost_per_lead) : "-"}
-                          </td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </>
+      {/* Attribution Breakdown — from the source recorded on each event */}
+      {attrState === "ok" && attribution.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 p-6">
+          <h2 className="text-sm font-semibold text-slate-900 mb-1">Source Attribution</h2>
+          <p className="text-xs text-slate-500 mb-4">
+            Channel as recorded on each tracked event. Enquiries = WhatsApp chats started + calls attempted.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-200">
+                  <th className="text-left py-2 pr-4 text-slate-600 font-medium">Channel</th>
+                  <th className="text-right py-2 px-3 text-slate-600 font-medium">Ad clicks</th>
+                  <th className="text-right py-2 px-3 text-slate-600 font-medium">Enquiries</th>
+                  <th className="text-right py-2 px-3 text-slate-600 font-medium">Bookings</th>
+                  <th className="text-right py-2 px-3 text-slate-600 font-medium">Attended</th>
+                  <th className="text-right py-2 pl-3 text-slate-600 font-medium">All events</th>
+                </tr>
+              </thead>
+              <tbody>
+                {attribution.map((ch) => (
+                  <tr key={ch.channel} className="border-b border-slate-100 hover:bg-slate-100">
+                    <td className="py-2.5 pr-4 font-medium text-slate-900">{channelLabel(ch.channel)}</td>
+                    <td className="py-2.5 px-3 text-right text-slate-700 tabular-nums">{ch.ad_clicks}</td>
+                    <td className="py-2.5 px-3 text-right text-slate-700 tabular-nums">{ch.enquiries}</td>
+                    <td className="py-2.5 px-3 text-right text-slate-700 tabular-nums">{ch.bookings}</td>
+                    <td className="py-2.5 px-3 text-right text-slate-700 tabular-nums">{ch.attended}</td>
+                    <td className="py-2.5 pl-3 text-right text-slate-500 tabular-nums">{ch.events}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </div>
   );

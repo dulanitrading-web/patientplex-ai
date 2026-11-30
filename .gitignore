@@ -28,3 +28,7 @@ Thumbs.db
 # Docker
 pgdata/
 .env.production
+
+# Playwright output
+e2e/test-results/
+e2e/playwright-report/

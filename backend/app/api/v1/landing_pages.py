@@ -11,6 +11,7 @@ from app.services.landing_page_generator import (
     generate_landing_page_html,
     generate_slug,
     generate_treatment_page_html,
+    unique_slug,
 )
 
 router = APIRouter(prefix="/landing", tags=["landing-pages"])
@@ -26,7 +27,7 @@ async def generate_landing_page(
     Creates a subdomain slug and returns the generated HTML.
     """
     if not doctor.subdomain_slug:
-        doctor.subdomain_slug = generate_slug(doctor)
+        doctor.subdomain_slug = await unique_slug(db, generate_slug(doctor), doctor.id)
         await db.commit()
 
     html = generate_landing_page_html(doctor)

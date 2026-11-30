@@ -47,6 +47,22 @@ class Settings(BaseSettings):
     WHATSAPP_API_TOKEN: str = ""
     WHATSAPP_VERIFY_TOKEN: str = ""
     WHATSAPP_PHONE_NUMBER_ID: str = ""  # Meta Cloud API phone number ID
+    # Optional WhatsApp Business Account ID. The read-only connection check
+    # uses it to confirm the app is subscribed to this account's webhooks.
+    WHATSAPP_BUSINESS_ACCOUNT_ID: str = ""
+    # Meta app that owns the WhatsApp webhook and token, when it differs from
+    # the Meta Ads app (META_APP_ID / META_APP_SECRET). Falls back to those.
+    WHATSAPP_APP_ID: str = ""
+    WHATSAPP_APP_SECRET: str = ""
+    # Approved Meta template names for business-initiated messages. Meta only
+    # delivers free-form text inside the 24-hour customer service window, so
+    # reminders and website-booking confirmations need approved templates.
+    WHATSAPP_TEMPLATE_LANGUAGE: str = "en"
+    WHATSAPP_CONFIRMATION_TEMPLATE: str = ""  # body params: doctor, treatment, date, time
+    WHATSAPP_REMINDER_TEMPLATE: str = ""      # body params: doctor, treatment, date, time
+
+    # Wall-clock timezone of appointment dates and times (IANA name)
+    CLINIC_TIMEZONE: str = "Asia/Kolkata"
 
     # Exotel (Primary — Indian voice calls + SMS)
     EXOTEL_API_KEY: str = ""
@@ -85,18 +101,24 @@ class Settings(BaseSettings):
     # Redis (caching + rate limiting)
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Claude API (AI ad copy generation + receptionist)
+    # AI model providers (see app/services/ai.py).
+    # AI_PROVIDER selects the provider for dashboard chat, ad copy and agents:
+    # "anthropic" (ANTHROPIC_API_KEY or legacy CLAUDE_API_KEY) or "openai" (OPENAI_API_KEY).
+    # OPENAI_API_KEY is a model API key; it is NOT the ChatGPT Ads advertiser key.
     AI_PROVIDER: str = "anthropic"
-    AI_MODEL: str = ""
+    AI_MODEL: str = ""                  # Overrides the model for AI_PROVIDER when set
+    AI_EFFORT: str = "low"              # Anthropic output_config.effort / OpenAI reasoning.effort; "" to omit
     OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = ""              # Default: gpt-6.1-terra
     ANTHROPIC_API_KEY: str = ""
-    CLAUDE_API_KEY: str = ""
+    CLAUDE_API_KEY: str = ""            # Legacy name for ANTHROPIC_API_KEY
+    ANTHROPIC_MODEL: str = ""           # Default: claude-sonnet-5-5 (also used by the receptionist)
 
     # Free/alternative LLM (OpenAI-compatible endpoint — Groq, Together, Ollama, etc.)
-    # Set these to use a free model instead of Claude API for the receptionist
+    # Tried first by the WhatsApp/SMS receptionist, before Anthropic.
     FREE_LLM_API_KEY: str = ""          # e.g. Groq API key
     FREE_LLM_BASE_URL: str = ""         # e.g. https://api.groq.com/openai/v1
-    FREE_LLM_MODEL: str = "llama-3.3-70b-versatile"  # Model to use
+    FREE_LLM_MODEL: str = "openai/gpt-oss-120b"  # Groq shut down llama-3.3-70b-versatile on 2026-08-16
 
     # Cron endpoint protection — set to a random string; pass as X-Cron-Key header
     CRON_SECRET: str = ""
@@ -107,6 +129,7 @@ class Settings(BaseSettings):
     # Google Ads API (requires ADS_ENABLED=true + developer token approval)
     GOOGLE_ADS_DEVELOPER_TOKEN: str = ""
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: str = ""
+    GOOGLE_ADS_WEBHOOK_SECRET: str = ""  # Shared secret for /webhooks/google-ads (x-webhook-secret header)
 
     # Meta Marketing API
     META_ACCESS_TOKEN: str = ""
@@ -115,13 +138,26 @@ class Settings(BaseSettings):
     # Google My Business API
     GOOGLE_GMB_API_KEY: str = ""
 
-    # ChatGPT Ads (OpenAI Sponsored Answers)
+    # ChatGPT Ads — OpenAI Ads API key (scoped to one ad account, created in
+    # OpenAI Ads Manager). Separate credential from OPENAI_API_KEY. Used only
+    # for a read-only GET /ad_account status check.
     CHATGPT_ADS_API_KEY: str = ""
+    CHATGPT_ADS_API_BASE: str = "https://api.ads.openai.com/v1"
 
     # Google Analytics 4
     GA4_MEASUREMENT_ID: str = ""      # G-XXXXXXXXXX
     GA4_API_SECRET: str = ""          # Measurement Protocol API secret
-    GA4_PROPERTY_ID: str = ""         # GA4 property ID for Data API reporting
+    GA4_PROPERTY_ID: str = ""         # GA4 property ID for Data API reporting (numeric)
+    # GA4 Data API credentials, checked in this order (see ga4_credentials.py):
+    #  1. GA4_SERVICE_ACCOUNT_JSON - service account key (raw JSON or base64).
+    #     Preferred: access tokens are minted and renewed automatically.
+    #  2. GA4_OAUTH_REFRESH_TOKEN - refresh token issued to GOOGLE_CLIENT_ID /
+    #     GOOGLE_CLIENT_SECRET with the analytics.readonly scope.
+    #  3. GA4_OAUTH_TOKEN - LEGACY last resort: a raw OAuth *access* token.
+    #     It expires after ~1 hour and cannot be renewed by the server.
+    GA4_SERVICE_ACCOUNT_JSON: str = ""
+    GA4_OAUTH_REFRESH_TOKEN: str = ""
+    GA4_OAUTH_TOKEN: str = ""
 
     # Email (appointment confirmations, reminders, digests)
     # Supports SMTP (Gmail, Zoho, any SMTP) or Resend API

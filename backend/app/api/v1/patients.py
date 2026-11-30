@@ -11,26 +11,47 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
 from app.db.session import get_db
-from app.models.conversation import Appointment
+from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
 from app.models.patient import Patient
+from app.services.patient_records import find_patient, normalize_phone, same_number
 
 router = APIRouter(prefix="/patients", tags=["patients"])
 
 
 class PatientCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=255)
     phone: str
     email: str | None = None
-    source: str = "Walk-in"
+    source: str = Field(default="Walk-in", max_length=50)
     notes: str | None = None
     tags: list[str] | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        normalized = normalize_phone(v)
+        if normalized is None:
+            raise ValueError("Enter a valid phone number")
+        return normalized
+
+
+async def _patient_appointments(db: AsyncSession, doctor_id, patient: Patient) -> list[Appointment]:
+    """Appointments for this patient, matched on the phone's last 10 digits so
+    bookings saved in another format (e.g. without +91) are still linked."""
+    digits = "".join(ch for ch in patient.phone if ch.isdigit())
+    rows = await db.scalars(
+        select(Appointment).where(
+            and_(Appointment.doctor_id == doctor_id, Appointment.patient_phone.contains(digits[-10:]))
+        ).order_by(Appointment.appointment_date.desc())
+    )
+    return [a for a in rows if same_number(a.patient_phone, patient.phone)]
 
 
 class PatientUpdate(BaseModel):
@@ -95,35 +116,66 @@ async def patient_stats(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """Summary patient statistics."""
-    result = await db.execute(
-        select(Patient).where(Patient.doctor_id == doctor.id)
-    )
-    patients = result.scalars().all()
+    """Lifetime patient statistics for this clinic.
+
+    Visits and revenue are derived from appointment rows (attended visits and
+    their recorded revenue_amount), matched to patients by phone. The
+    patients.total_visits/total_revenue columns are not maintained by any
+    workflow, so they are not used.
+    """
+    patients = (await db.execute(
+        select(Patient.name, Patient.phone, Patient.source).where(Patient.doctor_id == doctor.id)
+    )).all()
+
+    attended = (await db.execute(
+        select(Appointment.patient_phone, Appointment.revenue_amount).where(
+            and_(
+                Appointment.doctor_id == doctor.id,
+                Appointment.status == AppointmentStatus.ATTENDED,
+            )
+        )
+    )).all()
+
+    visits_by_phone: dict[str, int] = {}
+    revenue_by_phone: dict[str, float] = {}
+    revenue_recorded_count = 0
+    for phone, revenue in attended:
+        visits_by_phone[phone] = visits_by_phone.get(phone, 0) + 1
+        if revenue is not None:
+            revenue_by_phone[phone] = revenue_by_phone.get(phone, 0.0) + revenue
+            revenue_recorded_count += 1
 
     total = len(patients)
-    total_revenue = sum(p.total_revenue for p in patients)
-    avg_visits = sum(p.total_visits for p in patients) / max(total, 1)
-    avg_revenue = total_revenue / max(total, 1)
+    total_revenue = round(sum(revenue_by_phone.values()), 2)
+    total_visits = len(attended)
 
-    # Source breakdown
     by_source: dict[str, int] = {}
     for p in patients:
         by_source[p.source] = by_source.get(p.source, 0) + 1
 
-    # Top patients by revenue
-    top_by_revenue = sorted(patients, key=lambda p: p.total_revenue, reverse=True)[:5]
+    ranked = sorted(patients, key=lambda p: revenue_by_phone.get(p.phone, 0.0), reverse=True)
+    top_patients = [
+        {
+            "name": p.name,
+            "revenue": round(revenue_by_phone.get(p.phone, 0.0), 2),
+            "visits": visits_by_phone.get(p.phone, 0),
+        }
+        for p in ranked[:5]
+        if revenue_by_phone.get(p.phone, 0.0) > 0
+    ]
 
     return {
+        "scope": "lifetime",
         "total_patients": total,
+        "attended_visits": total_visits,
         "total_revenue": total_revenue,
-        "avg_visits_per_patient": round(avg_visits, 1),
-        "avg_revenue_per_patient": round(avg_revenue),
+        "revenue_source": "appointments.revenue_amount",
+        "revenue_recorded_count": revenue_recorded_count,
+        "attended_without_revenue": total_visits - revenue_recorded_count,
+        "avg_visits_per_patient": round(total_visits / total, 1) if total else None,
+        "avg_revenue_per_patient": round(total_revenue / total) if total else None,
         "by_source": by_source,
-        "top_patients": [
-            {"name": p.name, "revenue": p.total_revenue, "visits": p.total_visits}
-            for p in top_by_revenue
-        ],
+        "top_patients": top_patients,
     }
 
 
@@ -170,12 +222,8 @@ async def create_patient(
 ):
     """Create a new patient record."""
     # Check if patient with this phone already exists
-    existing = await db.execute(
-        select(Patient).where(
-            and_(Patient.doctor_id == doctor.id, Patient.phone == body.phone)
-        )
-    )
-    if existing.scalar_one_or_none():
+    existing = await find_patient(db, doctor.id, body.phone)
+    if existing is not None:
         raise HTTPException(status_code=400, detail="Patient with this phone number already exists")
 
     patient = Patient(
@@ -209,15 +257,7 @@ async def get_patient(
         raise HTTPException(status_code=404, detail="Patient not found")
 
     # Get appointment history
-    appt_result = await db.execute(
-        select(Appointment).where(
-            and_(
-                Appointment.doctor_id == doctor.id,
-                Appointment.patient_phone == patient.phone,
-            )
-        ).order_by(Appointment.appointment_date.desc())
-    )
-    appointments = appt_result.scalars().all()
+    appointments = await _patient_appointments(db, doctor.id, patient)
 
     return {
         **_serialize_patient(patient),
@@ -276,12 +316,7 @@ async def export_patient_appointments(
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    appt_result = await db.execute(
-        select(Appointment).where(
-            and_(Appointment.doctor_id == doctor.id, Appointment.patient_phone == patient.phone)
-        ).order_by(Appointment.appointment_date.desc())
-    )
-    appointments = appt_result.scalars().all()
+    appointments = await _patient_appointments(db, doctor.id, patient)
 
     output = io.StringIO()
     writer = csv.writer(output)

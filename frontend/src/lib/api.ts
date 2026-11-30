@@ -275,6 +275,11 @@ export async function bookAppointment(data: {
   return res.json();
 }
 
+export async function retryCalendarSync(id: string) {
+  const res = await fetchWithAuth(`/bookings/${id}/calendar-sync`, { method: "POST" });
+  return res.json();
+}
+
 // Conversations
 export async function getConversations(status?: string) {
   const query = status ? `?status=${status}` : "";
@@ -374,6 +379,21 @@ export async function disconnectMetaAds() {
   return res.json();
 }
 
+// Ad platforms — read-only connection check and campaign import / re-sync.
+// Import and re-sync are the same idempotent upsert on the backend; a failed
+// sync throws (HTTP 409/502/503) and is never returned as "0 campaigns".
+export type AdPlatformKey = "google-ads" | "meta-ads";
+
+export async function checkAdPlatform(platform: AdPlatformKey) {
+  const res = await fetchWithAuth(`/integrations/${platform}/check`);
+  return res.json();
+}
+
+export async function syncAdPlatform(platform: AdPlatformKey, mode: "import-campaigns" | "resync-all") {
+  const res = await fetchWithAuth(`/integrations/${platform}/${mode}`, { method: "POST" });
+  return res.json();
+}
+
 export async function verifyWhatsApp() {
   const res = await fetchWithAuth("/integrations/whatsapp/verify", { method: "POST" });
   return res.json();
@@ -393,27 +413,6 @@ export async function provisionExotelNumber() {
 
 export async function getExotelStatus() {
   const res = await fetchWithAuth("/calls/tracking/numbers");
-  return res.json();
-}
-
-// Razorpay Payments
-export async function createRazorpayOrder(plan: string) {
-  const res = await fetchWithAuth("/integrations/razorpay/create-order", {
-    method: "POST",
-    body: JSON.stringify({ plan }),
-  });
-  return res.json();
-}
-
-export async function verifyRazorpayPayment(data: {
-  razorpay_payment_id: string;
-  razorpay_order_id: string;
-  razorpay_signature: string;
-}) {
-  const res = await fetchWithAuth("/integrations/razorpay/verify", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
   return res.json();
 }
 
@@ -655,3 +654,22 @@ export async function getSeedStatus() {
 }
 
 export { ApiError, fetchWithAuth };
+
+export interface WhatsAppDelivery {
+  id: string;
+  purpose: string;
+  status: string;
+  error_category: string | null;
+  error_code: number | null;
+  error_detail: string | null;
+  recipient_last4: string | null;
+  appointment: { id: string; patient_name: string; patient_phone: string; date: string | null; time: string | null } | null;
+  conversation_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export async function getWhatsAppDeliveries(problemsOnly = true): Promise<{ deliveries: WhatsAppDelivery[]; count: number }> {
+  const res = await fetchWithAuth(`/whatsapp/deliveries?problems_only=${problemsOnly}&limit=50`);
+  return res.json();
+}

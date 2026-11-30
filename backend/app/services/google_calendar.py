@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.encryption import decrypt_json, encrypt_json
 from app.models.doctor import Doctor
+from app.services.reminder_service import clinic_tz
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +86,14 @@ class GoogleCalendarService:
 
         return build("calendar", "v3", credentials=creds)
 
-    async def get_auth_url(self, doctor_id: str) -> str:
+    async def get_auth_url(self, doctor_id: str, state: str) -> str:
         """Generate a Google OAuth consent URL.
 
         Args:
-            doctor_id: The doctor's UUID, passed as OAuth ``state`` so the
-                callback can associate the tokens with the correct account.
+            doctor_id: The doctor's UUID (keys the PKCE verifier).
+            state: Signed OAuth ``state`` token. Never pass the raw doctor id:
+                a raw doctor id lets anyone bind their Google account to
+                another clinic.
 
         Returns:
             The authorization URL the frontend should redirect the doctor to.
@@ -99,7 +102,7 @@ class GoogleCalendarService:
         auth_url, _ = flow.authorization_url(
             access_type="offline",
             prompt="consent",
-            state=doctor_id,
+            state=state,
         )
 
         # Store the PKCE code_verifier so handle_callback can use it
@@ -169,13 +172,42 @@ class GoogleCalendarService:
 
         return {"calendar_id": calendar_id, "connected": True}
 
+    async def get_busy_periods(
+        self, doctor_id: str, date: str, db: AsyncSession, calendar_id: str | None = None,
+    ) -> list[tuple[datetime, datetime]]:
+        """Busy (start, end) periods on ``date`` (clinic timezone) for a calendar.
+
+        ``calendar_id`` selects a practitioner's calendar under the clinic's
+        Google account; defaults to the clinic calendar. Raises on API failure so
+        callers can fail closed instead of offering slots they cannot verify.
+        """
+        doctor = (await db.execute(select(Doctor).where(Doctor.id == doctor_id))).scalar_one()
+        if not doctor.google_calendar_connected or not doctor.google_calendar_token:
+            raise ValueError("Google Calendar is not connected for this doctor.")
+        service = await self._build_service(doctor.google_calendar_token, db=db, doctor_id=str(doctor.id))
+        day_start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=clinic_tz())
+        events = service.events().list(
+            calendarId=calendar_id or doctor.google_calendar_id or "primary",
+            timeMin=day_start.isoformat(),
+            timeMax=(day_start + timedelta(days=1)).isoformat(),
+            singleEvents=True,
+            orderBy="startTime",
+        ).execute().get("items", [])
+        busy = []
+        for event in events:
+            start = event.get("start", {}).get("dateTime")
+            end = event.get("end", {}).get("dateTime")
+            if start and end:
+                busy.append((datetime.fromisoformat(start), datetime.fromisoformat(end)))
+        return busy
+
     async def get_available_slots(
         self, doctor_id: str, date: str, db: AsyncSession
     ) -> list[dict]:
-        """Return 30-minute free slots for a given date.
+        """Return free slots for a given date.
 
         Reads the doctor's calendar events for the requested day and returns
-        the gaps between 9 AM and 8 PM that are at least 30 minutes long.
+        the gaps within clinic hours (clinic timezone) that fit one slot.
 
         Args:
             doctor_id: UUID of the doctor.
@@ -196,12 +228,13 @@ class GoogleCalendarService:
         service = await self._build_service(doctor.google_calendar_token, db=db, doctor_id=str(doctor.id))
         calendar_id = doctor.google_calendar_id or "primary"
 
-        # Define working hours: 9:00 AM to 8:00 PM IST (UTC+5:30)
-        ist = timezone(timedelta(hours=5, minutes=30))
+        # Working hours in the clinic timezone (CLINIC_TIMEZONE, default Asia/Kolkata)
+        open_h, open_m = map(int, settings.CLINIC_DEFAULT_OPEN_TIME.split(":"))
+        close_h, close_m = map(int, settings.CLINIC_DEFAULT_CLOSE_TIME.split(":"))
         day_start = datetime.strptime(date, "%Y-%m-%d").replace(
-            hour=9, minute=0, second=0, tzinfo=ist
+            hour=open_h, minute=open_m, second=0, tzinfo=clinic_tz()
         )
-        day_end = day_start.replace(hour=20, minute=0)
+        day_end = day_start.replace(hour=close_h, minute=close_m)
 
         events_result = service.events().list(
             calendarId=calendar_id,
@@ -223,8 +256,8 @@ class GoogleCalendarService:
                 )
         busy_periods.sort(key=lambda p: p[0])
 
-        # Compute free 30-minute slots
-        slot_duration = timedelta(minutes=30)
+        # Compute free slots
+        slot_duration = timedelta(minutes=settings.SLOT_DURATION_MINUTES)
         free_slots: list[dict] = []
         current = day_start
 
@@ -260,8 +293,14 @@ class GoogleCalendarService:
         patient_phone: str,
         treatment: str,
         db: AsyncSession,
+        calendar_id: str | None = None,
+        duration_minutes: int | None = None,
+        practitioner_name: str | None = None,
     ) -> dict:
         """Create a calendar event for a patient appointment.
+
+        ``calendar_id`` targets a practitioner's calendar (defaults to the
+        clinic calendar); ``duration_minutes`` defaults to SLOT_DURATION_MINUTES.
 
         Args:
             doctor_id: UUID of the doctor.
@@ -286,22 +325,25 @@ class GoogleCalendarService:
             raise ValueError("Google Calendar is not connected for this doctor.")
 
         service = await self._build_service(doctor.google_calendar_token, db=db, doctor_id=str(doctor.id))
-        calendar_id = doctor.google_calendar_id or "primary"
+        calendar_id = calendar_id or doctor.google_calendar_id or "primary"
 
-        slot_end = slot_start + timedelta(minutes=30)
+        slot_end = slot_start + timedelta(minutes=duration_minutes or settings.SLOT_DURATION_MINUTES)
         summary = f"{treatment} — {patient_name}"
+        if practitioner_name:
+            summary = f"{summary} ({practitioner_name})"
         description = (
             f"Patient: {patient_name}\n"
             f"Phone: {patient_phone}\n"
             f"Treatment: {treatment}\n"
-            f"Booked via PatientPlex AI"
+            + (f"Practitioner: {practitioner_name}\n" if practitioner_name else "")
+            + "Booked via PatientPlex AI"
         )
 
         event = {
             "summary": summary,
             "description": description,
-            "start": {"dateTime": slot_start.isoformat(), "timeZone": "Asia/Kolkata"},
-            "end": {"dateTime": slot_end.isoformat(), "timeZone": "Asia/Kolkata"},
+            "start": {"dateTime": slot_start.isoformat(), "timeZone": str(clinic_tz())},
+            "end": {"dateTime": slot_end.isoformat(), "timeZone": str(clinic_tz())},
             "reminders": {
                 "useDefault": False,
                 "overrides": [
@@ -329,6 +371,7 @@ class GoogleCalendarService:
         doctor_id: str,
         event_id: str,
         db: AsyncSession,
+        calendar_id: str | None = None,
     ) -> dict:
         """Delete (cancel) a calendar event by its Google event ID.
 
@@ -354,7 +397,7 @@ class GoogleCalendarService:
         service = await self._build_service(
             doctor.google_calendar_token, db=db, doctor_id=str(doctor.id)
         )
-        calendar_id = doctor.google_calendar_id or "primary"
+        calendar_id = calendar_id or doctor.google_calendar_id or "primary"
 
         try:
             service.events().delete(

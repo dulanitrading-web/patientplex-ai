@@ -53,9 +53,12 @@ export default function GoogleBusinessPage() {
         fetchWithAuth("/gmb/reviews"),
         fetchWithAuth("/gmb/insights"),
       ]);
-      if (profileRes.status === "fulfilled") setProfile(await profileRes.value.json());
-      if (reviewsRes.status === "fulfilled") setReviews((await reviewsRes.value.json()).reviews || []);
-      if (insightsRes.status === "fulfilled") setInsights(await insightsRes.value.json());
+      if (profileRes.status === "fulfilled") setProfile(normalizeProfile(await profileRes.value.json()));
+      if (reviewsRes.status === "fulfilled") {
+        const data = await reviewsRes.value.json();
+        setReviews(Array.isArray(data?.reviews) ? data.reviews : []);
+      }
+      if (insightsRes.status === "fulfilled") setInsights(normalizeInsights(await insightsRes.value.json()));
     } catch (err) {
       console.error("GMB fetch error:", err);
     } finally {
@@ -170,8 +173,8 @@ export default function GoogleBusinessPage() {
               No reviews yet. Share your review link with patients to get started.
             </div>
           ) : (
-            reviews.map((review) => (
-              <div key={review.id} className="bg-white rounded-xl border border-slate-200 p-4">
+            reviews.map((review, i) => (
+              <div key={review.id || `${review.reviewer}-${i}`} className="bg-white rounded-xl border border-slate-200 p-4">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-slate-900">{review.reviewer}</span>
@@ -275,4 +278,36 @@ export default function GoogleBusinessPage() {
       )}
     </div>
   );
+}
+
+// The API returns the business name as `name` and nests insight counts under
+// `metrics`; normalize so missing fields render as 0 / blank instead of crashing.
+function normalizeProfile(data: Record<string, unknown> | null): GMBProfile | null {
+  if (!data || typeof data !== "object") return null;
+  const address = String(data.address ?? "").replace(/^[\s,]+|[\s,]+$/g, "");
+  return {
+    business_name: String(data.business_name ?? data.name ?? ""),
+    address,
+    phone: String(data.phone ?? ""),
+    rating: Number(data.rating) || 0,
+    review_count: Number(data.review_count) || 0,
+    verified: Boolean(data.verified),
+    hours: (data.hours as Record<string, string>) || {},
+    demo_mode: Boolean(data.demo_mode),
+  };
+}
+
+function normalizeInsights(data: Record<string, unknown> | null): GMBInsights | null {
+  if (!data || typeof data !== "object") return null;
+  const m = (data.metrics && typeof data.metrics === "object" ? data.metrics : data) as Record<string, unknown>;
+  const n = (k: string) => Number(m[k]) || 0;
+  return {
+    profile_views: n("profile_views"),
+    search_appearances: n("search_appearances"),
+    direction_requests: n("direction_requests"),
+    phone_calls: n("phone_calls"),
+    website_clicks: n("website_clicks"),
+    photo_views: n("photo_views"),
+    demo_mode: Boolean(data.demo_mode),
+  };
 }

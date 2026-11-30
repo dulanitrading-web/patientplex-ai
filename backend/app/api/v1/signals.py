@@ -1,8 +1,11 @@
 """API routes for the Conversion Signals Engine."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, Dict, List
+
+from app.api.v1.auth import get_current_doctor
+from app.models.doctor import Doctor
 from app.services.signals_engine import (
     ConversionSignalsEngine,
     Signal,
@@ -13,6 +16,25 @@ from app.services.signals_engine import (
 router = APIRouter(prefix="/signals", tags=["Conversion Signals"])
 
 engine = ConversionSignalsEngine()
+
+
+# The engine is a process-wide in-memory store shared by every clinic. Signals
+# are filed under the caller's clinic and patient ids are namespaced per clinic
+# so one clinic can neither read nor pollute another clinic's lead scores.
+def _ns(doctor: Doctor, patient_id: Optional[str]) -> Optional[str]:
+    return f"{doctor.id}:{patient_id}" if patient_id else None
+
+
+def _strip_ns(doctor: Doctor, patient_id: Optional[str]) -> Optional[str]:
+    prefix = f"{doctor.id}:"
+    if patient_id and patient_id.startswith(prefix):
+        return patient_id[len(prefix):]
+    return patient_id
+
+
+def _own_clinic(clinic_id: str, doctor: Doctor) -> None:
+    if clinic_id != str(doctor.id):
+        raise HTTPException(status_code=404, detail="Clinic not found")
 
 
 class SignalInput(BaseModel):
@@ -30,7 +52,7 @@ class SignalInput(BaseModel):
 
 
 @router.post("/record")
-async def record_signal(data: SignalInput):
+async def record_signal(data: SignalInput, doctor: Doctor = Depends(get_current_doctor)):
     """Record a conversion signal from any platform."""
     try:
         sig_type = SignalType(data.signal_type)
@@ -47,8 +69,8 @@ async def record_signal(data: SignalInput):
         signal_type=sig_type,
         platform=plat,
         timestamp=datetime.utcnow().isoformat(),
-        patient_id=data.patient_id,
-        clinic_id=data.clinic_id,
+        patient_id=_ns(doctor, data.patient_id),
+        clinic_id=str(doctor.id),  # never trust a client-supplied clinic_id
         metadata=data.metadata,
         hashed_email=(
             ConversionSignalsEngine.hash_pii(data.email)
@@ -71,11 +93,11 @@ async def record_signal(data: SignalInput):
 
 
 @router.get("/score/{patient_id}")
-async def get_lead_score(patient_id: str):
+async def get_lead_score(patient_id: str, doctor: Doctor = Depends(get_current_doctor)):
     """Get lead score and conversion probability for a patient."""
-    lead = engine.score_lead(patient_id)
+    lead = engine.score_lead(_ns(doctor, patient_id))
     return {
-        "patient_id": lead.patient_id,
+        "patient_id": patient_id,
         "score": lead.score,
         "signals_count": lead.signals_count,
         "conversion_probability": lead.conversion_probability,
@@ -87,14 +109,15 @@ async def get_lead_score(patient_id: str):
 
 
 @router.get("/hot-leads/{clinic_id}")
-async def get_hot_leads(clinic_id: str, min_score: float = 50):
+async def get_hot_leads(clinic_id: str, min_score: float = 50, doctor: Doctor = Depends(get_current_doctor)):
     """Get leads most likely to convert for a clinic."""
+    _own_clinic(clinic_id, doctor)
     leads = engine.get_hot_leads(clinic_id, min_score)
     return {
         "clinic_id": clinic_id,
         "hot_leads": [
             {
-                "patient_id": l.patient_id,
+                "patient_id": _strip_ns(doctor, l.patient_id),
                 "score": l.score,
                 "conversion_probability": l.conversion_probability,
                 "stage": l.stage,
@@ -107,8 +130,9 @@ async def get_hot_leads(clinic_id: str, min_score: float = 50):
 
 
 @router.get("/funnel/{clinic_id}")
-async def get_funnel_metrics(clinic_id: str):
+async def get_funnel_metrics(clinic_id: str, doctor: Doctor = Depends(get_current_doctor)):
     """Get full funnel metrics for a clinic."""
+    _own_clinic(clinic_id, doctor)
     return engine.get_funnel_metrics(clinic_id)
 
 

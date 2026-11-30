@@ -34,6 +34,26 @@ def generate_slug(doctor: Doctor) -> str:
     return name
 
 
+async def unique_slug(db, base: str, doctor_id=None) -> str:
+    """Return ``base`` or ``base-N`` so no other doctor already holds the slug.
+
+    ``subdomain_slug`` is unique, so two doctors with the same name must not
+    collide (that previously raised an IntegrityError -> HTTP 500).
+    """
+    from sqlalchemy import select
+
+    base = re.sub(r"[^a-z0-9-]+", "-", (base or "").lower()).strip("-") or "clinic"
+    candidate, n = base, 1
+    while True:
+        query = select(Doctor.id).where(Doctor.subdomain_slug == candidate)
+        if doctor_id is not None:
+            query = query.where(Doctor.id != doctor_id)
+        if (await db.execute(query.limit(1))).first() is None:
+            return candidate
+        n += 1
+        candidate = f"{base}-{n}"
+
+
 def generate_landing_page_html(doctor: Doctor) -> str:
     """Generate a complete, self-contained HTML landing page for a doctor.
 

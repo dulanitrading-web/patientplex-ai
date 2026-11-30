@@ -1,6 +1,6 @@
 const {test, expect} = require('@playwright/test');
-const base = 'http://localhost:3000';
-const api = 'http://localhost:8000/api/v1';
+const base = process.env.FRONTEND_BASE_URL || 'http://localhost:3000';
+const api = (process.env.BACKEND_BASE_URL || 'http://localhost:8000') + '/api/v1';
 test('doctor signup, onboarding, login, CRM and booking', async ({page}, info) => {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));

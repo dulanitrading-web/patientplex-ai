@@ -92,6 +92,8 @@ function maskPhone(phone: string): string {
   return phone.slice(0, 3) + "****" + phone.slice(-3);
 }
 
+const CONVERSATION_PAGE_SIZE = 50; // default page size of GET /whatsapp/conversations
+
 const STATUS_CONFIG: Record<PatientStatus, { cls: string; icon: React.ReactNode }> = {
   New: { cls: "bg-cyan-50 text-cyan-600", icon: <User className="w-3 h-3" /> },
   Active: { cls: "bg-amber-50 text-amber-600", icon: <MessageCircle className="w-3 h-3" /> },
@@ -103,6 +105,8 @@ const STATUS_CONFIG: Record<PatientStatus, { cls: string; icon: React.ReactNode 
 export default function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<PatientStatus | "All">("All");
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
@@ -115,9 +119,13 @@ export default function PatientsPage() {
   }, []);
 
   async function loadPatients() {
+    setLoading(true);
     try {
       const data = await getConversations();
       const convos: ConversationSummary[] = data.conversations || [];
+      // The endpoint returns one page (most recent 50 by default).
+      setTruncated(convos.length >= CONVERSATION_PAGE_SIZE);
+      setLoadError(null);
       const patientMap = new Map<string, Patient>();
 
       for (const c of convos) {
@@ -140,8 +148,9 @@ export default function PatientsPage() {
       setPatients(Array.from(patientMap.values()).sort(
         (a, b) => new Date(b.lastMessageDate).getTime() - new Date(a.lastMessageDate).getTime()
       ));
-    } catch {
-      /* use defaults */
+    } catch (err) {
+      setPatients([]);
+      setLoadError(err instanceof Error && err.message ? err.message : "Request failed");
     } finally {
       setLoading(false);
     }
@@ -191,10 +200,22 @@ export default function PatientsPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Patient CRM</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            {patients.length} patients from WhatsApp conversations
+            {loadError
+              ? "— Patients not available"
+              : truncated
+                ? `${patients.length} patients in your ${CONVERSATION_PAGE_SIZE} most recent WhatsApp conversations`
+                : `${patients.length} patients from WhatsApp conversations`}
           </p>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <XCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">Could not load patients: {loadError}</span>
+          <button onClick={() => loadPatients()} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
 
       {/* Search + Filters */}
       <div className="flex flex-col sm:flex-row gap-3">

@@ -27,6 +27,7 @@ from app.api.v1.auth import get_current_doctor
 from app.db.session import get_db
 from app.models.conversation import Appointment, AppointmentStatus
 from app.models.doctor import Doctor
+from app.services import ai as ai_service
 from app.services.ai import AIProviderError, configured, generate_text
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,8 @@ class ChatResponse(BaseModel):
     conversation_id: str | None = None
     data: dict | None = None  # Structured data if the reply includes numbers/tables
     actions: list[dict] | None = None  # Suggested actions the UI can render as buttons
+    source: str = "ai"  # "ai" = model output; "template" = rule-based answer, not AI-generated
+    ai_error: str | None = None  # AIProviderError.kind when the model call failed
 
 
 @router.post("/message")
@@ -76,6 +79,8 @@ async def chat_message(
         return {
             "reply": "I'm your clinic management assistant — I help with appointments, ads, and analytics. For medical questions, please consult with the doctor directly. I can help you schedule an appointment if a patient needs to be seen.",
             "data": None,
+            "source": "template",
+            "ai_error": None,
         }
 
     # Gather clinic data context
@@ -85,8 +90,16 @@ async def chat_message(
         reply_data = await _provider_response(body.message, context, doctor, body.history)
     else:
         reply_data = _rule_based_response(body.message, context, doctor)
+        reply_data["source"] = "template"
+        reply_data["ai_error"] = "not_configured"
 
     return reply_data
+
+
+@router.get("/status")
+async def ai_status(doctor: Doctor = Depends(get_current_doctor)):
+    """Which AI provider/model is configured. Key presence only — never values."""
+    return ai_service.ai_status()
 
 
 @router.get("/suggestions")
@@ -250,15 +263,16 @@ RULES:
 - Keep responses under 200 words unless a detailed report is requested.
 """
 
-    recent_history = "\n".join(
-        f"{entry.role}: {entry.content}" for entry in (history or [])[-8:]
-    )
-    user_prompt = f"{recent_history}\nuser: {message}" if recent_history else message
+    turns = [
+        {"role": entry.role, "content": entry.content} for entry in (history or [])[-8:]
+    ]
     try:
-        reply_text = await generate_text(system_prompt, user_prompt)
-    except AIProviderError:
+        reply_text = await generate_text(system_prompt, message, history=turns)
+    except AIProviderError as exc:
         response = _rule_based_response(message, context, doctor)
-        response["reply"] = f"AI provider unavailable. {response['reply']}"
+        response["reply"] = f"AI provider unavailable ({exc}). Template answer: {response['reply']}"
+        response["source"] = "template"
+        response["ai_error"] = exc.kind
         return response
 
     return {
@@ -268,6 +282,8 @@ RULES:
             "this_month_revenue": context["total_revenue"],
             "active_campaigns": context["active_campaigns"],
         },
+        "source": "ai",
+        "ai_error": None,
     }
 
 
