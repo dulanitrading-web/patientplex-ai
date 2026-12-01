@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import require_billing_role
+from app.core.config import settings
 from app.db.session import get_db
 from app.models.billing import Subscription, SubscriptionStatus
 from app.models.doctor import Doctor
@@ -113,12 +114,13 @@ async def get_subscription(
 @router.post("/webhook")
 async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     """Razorpay webhook receiver. Fails closed without a configured secret."""
-    if not razorpay_service.webhook_secret:
+    webhook_secret = settings.RAZORPAY_WEBHOOK_SECRET
+    if not webhook_secret:
         raise HTTPException(status_code=503, detail="Payment webhook not configured")
 
     body = await request.body()
     signature = request.headers.get("X-Razorpay-Signature", "")
-    if not razorpay_service.verify_webhook_signature(body, signature):
+    if not razorpay_service.verify_webhook_signature(body, signature, secret_override=webhook_secret):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     try:

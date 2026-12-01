@@ -81,15 +81,15 @@ async def test_meta_verify_rejects_empty_token(client, monkeypatch):
 async def test_razorpay_webhook_router_fails_closed(client, monkeypatch):
     monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "")
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "synthetic-key-secret")
-    resp = await client.post("/api/v1/webhooks/razorpay", json={"event": "payment.captured"})
+    resp = await client.post("/api/v1/payments/webhook", json={"event": "payment.captured"})
     assert resp.status_code == 503
 
     monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic-webhook-secret")
-    resp = await client.post("/api/v1/webhooks/razorpay", json={"event": "payment.captured"})
+    resp = await client.post("/api/v1/payments/webhook", json={"event": "payment.captured"})
     assert resp.status_code == 401
-    resp = await client.post("/api/v1/webhooks/razorpay", json={"event": "payment.captured"},
+    resp = await client.post("/api/v1/payments/webhook", json={"event": "payment.captured"},
                              headers={"X-Razorpay-Signature": "bad"})
-    assert resp.status_code == 400
+    assert resp.status_code == 401
 
 
 # --- Voice providers ----------------------------------------------------------
