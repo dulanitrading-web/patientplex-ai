@@ -1,7 +1,5 @@
 """Billing and subscription management endpoints."""
 
-import hashlib
-import hmac
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,7 +7,6 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor, require_billing_role
-from app.core.audit import log_audit
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.billing import PLAN_CONFIG, PlanTier
@@ -126,39 +123,4 @@ async def check_feature_access(
     return await billing.check_limit(doctor.id, feature)
 
 
-@router.post("/webhook/razorpay")
-async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """Razorpay webhook handler — processes payment and subscription events.
-
-    Razorpay sends: subscription.activated, subscription.charged,
-    subscription.cancelled, payment.failed, etc.
-    """
-    body = await request.body()
-    signature = request.headers.get("X-Razorpay-Signature", "")
-
-    # Verify webhook signature using HMAC-SHA256
-    webhook_secret = settings.RAZORPAY_WEBHOOK_SECRET
-    if not webhook_secret:
-        raise HTTPException(status_code=503, detail="Payment webhook not configured")
-    expected = hmac.new(webhook_secret.encode(), body, hashlib.sha256).hexdigest()
-    if not signature or not hmac.compare_digest(expected, signature):
-        raise HTTPException(status_code=403, detail="Invalid webhook signature")
-
-    try:
-        payload = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON")
-
-    event = payload.get("event", "")
-    event_payload = payload.get("payload", {})
-
-    billing = BillingService(db)
-    result = await billing.handle_razorpay_webhook(event, event_payload)
-
-    log_audit(
-        action="razorpay_webhook",
-        resource="billing",
-        details={"event": event, "result": result},
-    )
-    logger.info("Razorpay webhook: event=%s result=%s", event, result)
-    return {"status": "ok", **result}
+# Razorpay webhook lives in payments.py (/payments/webhook) — single entry point.

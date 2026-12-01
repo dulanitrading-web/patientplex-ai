@@ -101,20 +101,15 @@ class RazorpayService:
 
         if not self.is_connected:
             return {
-                "status": "demo_mode",
+                "status": "not_configured",
                 "message": "Razorpay not configured. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.",
-                "demo_order": {
-                    "id": "order_demo_123",
-                    "amount": plan["amount"],
-                    "currency": plan["currency"],
-                },
             }
 
         try:
             order_data = {
                 "amount": plan["amount"],
                 "currency": plan["currency"],
-                "receipt": f"pp_{doctor_id}_{plan_id}",
+                "receipt": f"pp_{doctor_id[:8]}_{plan_id}"[:40],
                 "notes": {
                     "doctor_id": doctor_id,
                     "plan_id": plan_id,
@@ -141,7 +136,7 @@ class RazorpayService:
                        razorpay_signature: str) -> Dict:
         """Verify payment signature after Razorpay checkout."""
         if not self.is_connected:
-            return {"status": "demo_mode", "verified": True}
+            return {"status": "not_configured", "verified": False}
 
         try:
             self.client.utility.verify_payment_signature({
