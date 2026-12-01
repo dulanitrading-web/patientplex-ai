@@ -39,8 +39,10 @@ from app.api.v1 import (
     notifications, public_booking, leads, handoffs,
 )
 from app.api.v1.agents_router import router as agents_router
+from app.core.audit import configure_audit_logging
 from app.core.config import settings
 
+configure_audit_logging()
 logger = logging.getLogger(__name__)
 
 # --- Rate Limiting ---

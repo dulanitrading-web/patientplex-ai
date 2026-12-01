@@ -93,7 +93,7 @@ async def client(db_session):
 
 
 @pytest_asyncio.fixture
-async def auth_token(client):
+async def auth_token(client, db_session):
     """Create a test doctor and return their JWT token."""
     unique_email = f"test-{uuid.uuid4().hex[:8]}@patientplex.ai"
     resp = await client.post("/api/v1/auth/signup", json={
@@ -103,6 +103,9 @@ async def auth_token(client):
         "password": "TestPass123!",
     })
     assert resp.status_code == 201, f"Signup failed: {resp.status_code} {resp.text}"
+    # Mark email as verified so tests can access email-gated endpoints
+    await db_session.execute(text("UPDATE doctors SET email_verified = 1 WHERE email = :e"), {"e": unique_email})
+    await db_session.commit()
     return resp.json()["access_token"]
 
 
@@ -151,6 +154,9 @@ async def _make_clinic(client, db_session, label: str) -> dict:
     })
     assert resp.status_code == 201, resp.text
     owner_token = resp.json()["access_token"]
+    # Mark email as verified for test clinic
+    await db_session.execute(text("UPDATE doctors SET email_verified = 1 WHERE email = :e"), {"e": email})
+    await db_session.commit()
     me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {owner_token}"})
     doctor_id = me.json()["id"]
 

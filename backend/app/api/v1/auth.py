@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer
 import os
@@ -169,6 +170,7 @@ async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depend
                 "full_name": doctor.full_name,
                 "email": doctor.email,
                 "onboarding_completed": doctor.onboarding_completed,
+                "email_verified": doctor.email_verified,
             },
         },
         status_code=status.HTTP_201_CREATED,
@@ -208,6 +210,7 @@ async def login(request: Request, body: DoctorLogin, db: AsyncSession = Depends(
                 "full_name": doctor.full_name,
                 "email": doctor.email,
                 "onboarding_completed": doctor.onboarding_completed,
+                "email_verified": doctor.email_verified,
             },
         },
     )
@@ -379,10 +382,14 @@ async def reset_password(
     return {"message": "Password has been reset successfully. You can now log in."}
 
 
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+
 @router.post("/verify-email")
-async def verify_email(token: str, db: AsyncSession = Depends(get_db)):
+async def verify_email(body: VerifyEmailRequest, db: AsyncSession = Depends(get_db)):
     """Verify email address using a token sent to the user's inbox."""
-    hashed = hashlib.sha256(token.encode()).hexdigest()
+    hashed = hashlib.sha256(body.token.encode()).hexdigest()
     result = await db.execute(
         select(Doctor).where(Doctor.email_verification_token == hashed)
     )
@@ -401,7 +408,7 @@ async def verify_email(token: str, db: AsyncSession = Depends(get_db)):
     await db.commit()
 
     log_audit(action="email_verified", actor_id=str(doctor.id), resource="auth", details={})
-    return {"message": "Email verified successfully."}
+    return {"message": "Email verified successfully.", "email_verified": True}
 
 
 @router.post("/resend-verification")

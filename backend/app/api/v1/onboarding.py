@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.auth import get_current_doctor
+from app.api.v1.auth import get_current_doctor, require_email_verified
 from app.api.v1.integrations import _create_oauth_state, _verify_oauth_state
 from app.core.config import settings
 from app.db.session import get_db
@@ -80,7 +80,7 @@ async def list_specialties() -> list[dict]:
 @router.put("/step1", response_model=DoctorResponse)
 async def onboarding_step1(
     body: DoctorOnboardingStep1,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_email_verified),
     db: AsyncSession = Depends(get_db),
 ) -> DoctorResponse:
     """Step 1: save specialty, services, and clinic name."""
@@ -104,7 +104,7 @@ async def onboarding_step1(
 @router.put("/step2", response_model=DoctorResponse)
 async def onboarding_step2(
     body: DoctorOnboardingStep2,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_email_verified),
     db: AsyncSession = Depends(get_db),
 ) -> DoctorResponse:
     """Step 2: save clinic address and geo-targeting configuration."""
@@ -126,7 +126,7 @@ async def onboarding_step2(
 @router.put("/step3", response_model=DoctorResponse)
 async def onboarding_step3(
     body: DoctorOnboardingStep3,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_email_verified),
     db: AsyncSession = Depends(get_db),
 ) -> DoctorResponse:
     """Step 3: save monthly advertising budget."""
@@ -143,7 +143,7 @@ async def onboarding_step3(
 @router.put("/step4", response_model=DoctorResponse)
 async def onboarding_step4(
     body: DoctorOnboardingStep4,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_email_verified),
     db: AsyncSession = Depends(get_db),
 ) -> DoctorResponse:
     """Step 4: save WhatsApp number for patient notifications."""
@@ -231,7 +231,7 @@ async def onboarding_status(
 
 @router.post("/complete", response_model=DoctorResponse)
 async def complete_onboarding(
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_email_verified),
     db: AsyncSession = Depends(get_db),
 ) -> DoctorResponse:
     """Mark onboarding as complete.

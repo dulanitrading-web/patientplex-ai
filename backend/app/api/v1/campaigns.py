@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.auth import get_current_doctor
+from app.api.v1.auth import get_current_doctor, require_email_verified
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.campaign import AdPlatform, Campaign, CampaignStatus
@@ -163,7 +163,7 @@ class CampaignStatusRequest(BaseModel):
 @router.post("/launch", dependencies=ADS_WRITE)
 async def launch_campaigns(
     body: LaunchRequest,
-    doctor: Doctor = Depends(get_current_doctor),
+    doctor: Doctor = Depends(require_email_verified),
     db: AsyncSession = Depends(get_db),
 ):
     """Smart campaign launcher — optimize existing, create only when needed.

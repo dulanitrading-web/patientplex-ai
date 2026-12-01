@@ -12,7 +12,7 @@ import hmac
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -249,104 +249,13 @@ async def whatsapp_status_webhook(request: Request, db: AsyncSession = Depends(g
 # ──────────────────────────────────────────────────────────
 
 @router.post("/razorpay")
-async def razorpay_webhook(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    x_razorpay_signature: str | None = Header(None),
-):
-    """Handle Razorpay payment and subscription events.
+async def razorpay_webhook(request: Request):
+    """Razorpay webhooks are handled at /payments/webhook (single entry point).
 
-    Events:
-    - payment.captured: payment successful
-    - payment.failed: payment failed
-    - subscription.activated: new subscription started
-    - subscription.charged: recurring payment successful
-    - subscription.cancelled: subscription cancelled
+    This endpoint exists for backwards compatibility and returns a redirect hint.
     """
-    body_bytes = await request.body()
-
-    # Verify webhook signature — always mandatory (fails closed when unset).
-    webhook_secret = settings.RAZORPAY_WEBHOOK_SECRET
-    if not webhook_secret:
-        raise HTTPException(status_code=503, detail="Payment webhook not configured")
-    if not x_razorpay_signature:
-        logger.warning("Razorpay webhook rejected: missing signature header")
-        raise HTTPException(status_code=401, detail="Missing webhook signature")
-    expected = hmac.new(
-        webhook_secret.encode(),
-        body_bytes,
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(expected, x_razorpay_signature):
-        logger.warning("Invalid Razorpay webhook signature")
-        raise HTTPException(status_code=400, detail="Invalid signature")
-
-    body = await request.json()
-    event = body.get("event")
-    payload = body.get("payload", {})
-
-    logger.info("Razorpay webhook: %s", event)
-
-    try:
-        if event == "payment.captured":
-            await _handle_payment_captured(payload, db)
-        elif event == "payment.failed":
-            await _handle_payment_failed(payload, db)
-        elif event == "subscription.activated":
-            await _handle_subscription_activated(payload, db)
-        elif event == "subscription.charged":
-            await _handle_subscription_charged(payload, db)
-        elif event == "subscription.cancelled":
-            await _handle_subscription_cancelled(payload, db)
-        else:
-            logger.info("Unhandled Razorpay event: %s", event)
-
-    except Exception as exc:
-        logger.error("Razorpay webhook processing error: %s", exc)
-
-    return {"status": "ok"}
-
-
-async def _handle_payment_captured(payload: dict, db: AsyncSession):
-    """Process successful payment."""
-    payment = payload.get("payment", {}).get("entity", {})
-    amount_inr = payment.get("amount", 0) / 100  # paise → rupees
-    notes = payment.get("notes", {})
-    doctor_id = notes.get("doctor_id")
-
-    logger.info("Payment captured: ₹%.2f for doctor %s", amount_inr, doctor_id)
-
-    # TODO: Update subscription record, activate features
-    # TODO: Send payment confirmation via WhatsApp
-
-
-async def _handle_payment_failed(payload: dict, db: AsyncSession):
-    """Handle failed payment — notify and potentially pause campaigns."""
-    payment = payload.get("payment", {}).get("entity", {})
-    error = payment.get("error_description", "Unknown")
-    notes = payment.get("notes", {})
-    doctor_id = notes.get("doctor_id")
-
-    logger.warning("Payment failed for doctor %s: %s", doctor_id, error)
-    # TODO: Notify doctor, pause campaigns after grace period
-
-
-async def _handle_subscription_activated(payload: dict, db: AsyncSession):
-    """New subscription activated."""
-    sub = payload.get("subscription", {}).get("entity", {})
-    logger.info("Subscription activated: %s", sub.get("id"))
-    # TODO: Update billing record, enable features
-
-
-async def _handle_subscription_charged(payload: dict, db: AsyncSession):
-    """Recurring subscription payment successful."""
-    sub = payload.get("subscription", {}).get("entity", {})
-    logger.info("Subscription charged: %s", sub.get("id"))
-    # TODO: Record payment, extend subscription period
-
-
-async def _handle_subscription_cancelled(payload: dict, db: AsyncSession):
-    """Subscription cancelled."""
-    sub = payload.get("subscription", {}).get("entity", {})
-    logger.info("Subscription cancelled: %s", sub.get("id"))
-    # TODO: Mark subscription as cancelled, schedule campaign pause
+    raise HTTPException(
+        status_code=308,
+        detail="Razorpay webhook has moved to /api/v1/payments/webhook",
+        headers={"Location": "/api/v1/payments/webhook"},
+    )
