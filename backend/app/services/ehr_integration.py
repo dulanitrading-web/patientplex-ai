@@ -44,7 +44,7 @@ class Appointment:
     cost_of_acquisition_inr: float = 0.0
     notes: str = ""
     created_at: str = field(
-        default_factory=lambda: datetime.utcnow().isoformat()
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
 
 

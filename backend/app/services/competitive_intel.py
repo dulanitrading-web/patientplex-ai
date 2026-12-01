@@ -68,7 +68,7 @@ class CompetitiveIntelService:
             "total_competitor_ads": len(unique_ads),
             "ads": unique_ads[:20],  # Top 20 most relevant
             "analysis": analysis,
-            "searched_at": datetime.utcnow().isoformat(),
+            "searched_at": datetime.now(timezone.utc).isoformat(),
         }
 
     async def _search_meta_ad_library(
@@ -216,5 +216,5 @@ class CompetitiveIntelService:
             "city": doctor.city,
             "meta_ads": meta_data,
             "google_transparency": google_transparency,
-            "generated_at": datetime.utcnow().isoformat(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
         }

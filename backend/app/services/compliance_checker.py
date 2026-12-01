@@ -57,7 +57,7 @@ class ComplianceResult:
     warnings: List[Violation]
     suggestions: List[str]
     corrected_text: Optional[str] = None
-    checked_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    checked_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 # ============================================================

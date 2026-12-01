@@ -63,7 +63,7 @@ async def run_agent(agent_name: str):
             "agent": agent_name,
             "triggered_by": "api",
             "status": "completed",
-            "run_at": datetime.utcnow().isoformat(),
+            "run_at": datetime.now(timezone.utc).isoformat(),
             "result_summary": str(result.get("result", {}).get("mode", "unknown")),
         })
         return result
@@ -72,7 +72,7 @@ async def run_agent(agent_name: str):
             "agent": agent_name,
             "triggered_by": "api",
             "status": "failed",
-            "run_at": datetime.utcnow().isoformat(),
+            "run_at": datetime.now(timezone.utc).isoformat(),
             "error": str(e),
         })
         logger.exception("Agent run failed: %s", agent_name)

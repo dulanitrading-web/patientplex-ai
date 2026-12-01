@@ -63,12 +63,12 @@ async def record_signal(data: SignalInput, doctor: Doctor = Depends(get_current_
             detail=f"Invalid signal_type or platform. Valid types: {[s.value for s in SignalType]}. Valid platforms: {[p.value for p in Platform]}",
         )
 
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     signal = Signal(
         signal_type=sig_type,
         platform=plat,
-        timestamp=datetime.utcnow().isoformat(),
+        timestamp=datetime.now(timezone.utc).isoformat(),
         patient_id=_ns(doctor, data.patient_id),
         clinic_id=str(doctor.id),  # never trust a client-supplied clinic_id
         metadata=data.metadata,

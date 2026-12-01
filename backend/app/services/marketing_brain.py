@@ -72,8 +72,8 @@ class MarketingBrain:
             "doctor_id": doctor_id,
             "channels": channels,
             "allocation": allocation,
-            "optimized_at": datetime.utcnow().isoformat(),
-            "next_optimization": (datetime.utcnow() + timedelta(minutes=self.optimization_interval_minutes)).isoformat(),
+            "optimized_at": datetime.now(timezone.utc).isoformat(),
+            "next_optimization": (datetime.now(timezone.utc) + timedelta(minutes=self.optimization_interval_minutes)).isoformat(),
         }
 
     # ─── 2. AUDIENCE INTELLIGENCE ───
