@@ -1,6 +1,6 @@
 """Campaign management endpoints — create, monitor, and optimize ad campaigns."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -267,35 +267,74 @@ async def launch_campaigns(
             }
 
         elif decision["action"] == "rebuild":
-            # Existing campaign is broken → create fresh
-            try:
-                campaign = await config["create"]()
+            # Existing campaign is broken → archive it and create fresh,
+            # but only if we haven't already created one recently.
+            old = decision["campaign"]
+            recent_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+            recent_drafts = [
+                c for c in existing_campaigns
+                if c.status in (CampaignStatus.DRAFT, CampaignStatus.PENDING_REVIEW)
+                and c.created_at and c.created_at.replace(tzinfo=timezone.utc) >= recent_cutoff
+                and c.id != (old.id if old else None)
+            ]
+            if recent_drafts:
+                campaign = recent_drafts[0]
                 results[platform_key.lower()] = {
                     "campaign_id": str(campaign.id),
                     "name": campaign.name,
                     "status": campaign.status.value,
                     "daily_budget": campaign.daily_budget,
-                    "action": "rebuilt",
-                    "reason": decision["reason"],
-                    "health_score": decision["score"],
+                    "action": "deduplicated",
+                    "reason": "Recent draft already exists for this platform",
                 }
-            except Exception as exc:
-                results[platform_key.lower()] = {"action": "error", "error": str(exc)}
+            else:
+                try:
+                    if old:
+                        old.status = CampaignStatus.COMPLETED
+                    campaign = await config["create"]()
+                    results[platform_key.lower()] = {
+                        "campaign_id": str(campaign.id),
+                        "name": campaign.name,
+                        "status": campaign.status.value,
+                        "daily_budget": campaign.daily_budget,
+                        "action": "rebuilt",
+                        "reason": decision["reason"],
+                        "health_score": decision["score"],
+                    }
+                except Exception as exc:
+                    results[platform_key.lower()] = {"action": "error", "error": str(exc)}
 
         else:
-            # No campaign exists → create new
-            try:
-                campaign = await config["create"]()
+            # No campaign exists → create new, with dedup guard
+            recent_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+            recent_drafts = [
+                c for c in existing_campaigns
+                if c.status in (CampaignStatus.DRAFT, CampaignStatus.PENDING_REVIEW)
+                and c.created_at and c.created_at.replace(tzinfo=timezone.utc) >= recent_cutoff
+            ]
+            if recent_drafts:
+                campaign = recent_drafts[0]
                 results[platform_key.lower()] = {
                     "campaign_id": str(campaign.id),
                     "name": campaign.name,
                     "status": campaign.status.value,
                     "daily_budget": campaign.daily_budget,
-                    "action": "created",
-                    "reason": "No existing campaign for this platform",
+                    "action": "deduplicated",
+                    "reason": "Recent draft already exists for this platform",
                 }
-            except Exception as exc:
-                results[platform_key.lower()] = {"action": "error", "error": str(exc)}
+            else:
+                try:
+                    campaign = await config["create"]()
+                    results[platform_key.lower()] = {
+                        "campaign_id": str(campaign.id),
+                        "name": campaign.name,
+                        "status": campaign.status.value,
+                        "daily_budget": campaign.daily_budget,
+                        "action": "created",
+                        "reason": "No existing campaign for this platform",
+                    }
+                except Exception as exc:
+                    results[platform_key.lower()] = {"action": "error", "error": str(exc)}
 
     await db.commit()
 
@@ -305,8 +344,11 @@ async def launch_campaigns(
     not_connected = [p for p, r in results.items() if r.get("action") == "not_connected"]
     failed = [p for p, r in results.items() if r.get("action") == "error"]
 
-    succeeded = created_count + optimized_count + rebuilt_count
+    dedup_count = sum(1 for r in results.values() if r.get("action") == "deduplicated")
+    succeeded = created_count + optimized_count + rebuilt_count + dedup_count
     message = f"{created_count} new campaigns created, {optimized_count} existing campaigns optimized"
+    if dedup_count:
+        message += f", {dedup_count} deduplicated"
     if not_connected:
         message += f"; not connected: {', '.join(sorted(not_connected))}"
     if failed:
@@ -318,7 +360,7 @@ async def launch_campaigns(
         # and must not treat HTTP 200 as "every platform launched".
         "launched_platforms": sorted(
             p for p, r in results.items()
-            if r.get("action") in ("created", "optimized", "rebuilt")
+            if r.get("action") in ("created", "optimized", "rebuilt", "deduplicated")
         ),
         "not_connected_platforms": sorted(not_connected),
         "failed_platforms": sorted(failed),
