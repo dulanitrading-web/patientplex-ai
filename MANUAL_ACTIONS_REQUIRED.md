@@ -46,8 +46,9 @@ These are currently using default values in code but should be explicit env vars
 **What:**
 - Sign up for SendGrid, AWS SES, or Resend
 - Get API key
-- Add `EMAIL_API_KEY` and `EMAIL_FROM` to Render env vars
-- Backend password reset endpoint needs implementation (code TODO)
+- Add `EMAIL_PROVIDER`, `RESEND_API_KEY`, and `EMAIL_FROM_ADDRESS` to Render env vars
+  (or set `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASSWORD` for SMTP)
+- Password reset and email verification are implemented; they need a configured provider to send
 
 ### 6. Verify Razorpay Credentials
 **Who:** Prakash (Razorpay admin)

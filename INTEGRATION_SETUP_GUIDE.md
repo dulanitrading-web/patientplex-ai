@@ -301,4 +301,4 @@ publishing status expire after 7 days, so prefer the service account.
 | REDIS_URL | For caching | ❌ (no Redis) |
 | GA4_PROPERTY_ID | For GA4 reporting | ❓ |
 | GA4_SERVICE_ACCOUNT_JSON | For GA4 reporting | ❌ |
-| GA4_OAUTH_TOKEN | Legacy — delete | ⚠️ ignored by main e8ea67c; expires hourly |
+| GA4_OAUTH_TOKEN | Legacy last-resort credential | ⚠️ read by ga4_credentials.py as fallback; expires hourly — prefer GA4_SERVICE_ACCOUNT_JSON or GA4_OAUTH_REFRESH_TOKEN |
