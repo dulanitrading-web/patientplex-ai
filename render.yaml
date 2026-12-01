@@ -14,6 +14,45 @@ services:
           property: connectionString
       - key: ENVIRONMENT
         value: production
+      - key: SECRET_KEY
+        sync: false
+      - key: BACKEND_BASE_URL
+        value: https://patientplex-ai-g7ce.onrender.com
+      - key: FRONTEND_BASE_URL
+        value: https://patientplex-ai.vercel.app
+      # --- AI ---
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: AI_PROVIDER
+        value: anthropic
+      # --- WhatsApp (Meta Cloud API) ---
+      - key: WHATSAPP_API_URL
+        value: https://graph.facebook.com/v25.0
+      - key: WHATSAPP_API_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_BUSINESS_ACCOUNT_ID
+        sync: false
+      # --- Google OAuth ---
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        value: https://patientplex-ai-g7ce.onrender.com/api/v1/onboarding/google-calendar/callback
+      # --- Meta Ads ---
+      - key: META_APP_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      # --- Encryption ---
+      - key: ENCRYPTION_KEY
+        sync: false
     healthCheckPath: /health
     plan: starter
     region: singapore
