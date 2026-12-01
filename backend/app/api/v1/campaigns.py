@@ -1005,7 +1005,10 @@ def _serialize_campaign(c: Campaign, detailed: bool = False, sync_status: dict |
         "conversions": c.conversions,
         "spend": c.spend,
         "cpc": c.cpc,
-        "ctr": c.ctr,
+        "ctr": c.ctr if c.ctr else (
+            round(c.clicks / c.impressions * 100, 2)
+            if c.impressions and c.clicks else 0.0
+        ),
         "created_at": c.created_at.isoformat(),
         "last_synced_at": c.last_synced_at.isoformat() if c.last_synced_at else None,
         # Category of the platform's most recent failed sync/check (None if the

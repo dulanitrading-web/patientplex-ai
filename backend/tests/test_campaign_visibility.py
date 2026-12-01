@@ -219,3 +219,32 @@ async def test_ad_writes_gated_when_ads_disabled(client, db_session, monkeypatch
     # publishing / launch is blocked server-side
     launch = await client.post(f"{API}/campaigns/launch", headers=headers, json={"platforms": ["GOOGLE"]})
     assert launch.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_ctr_computed_from_clicks_when_stored_ctr_is_zero(client, db_session):
+    """Regression: unsynced campaigns had ctr=0.0 even when clicks/impressions existed."""
+    headers, doctor_id = await _signup(client, "ctr-fallback@synthetic.example.com")
+    await _add_campaign(
+        db_session, doctor_id, "Zero-CTR Campaign",
+        platform=AdPlatform.META,
+        impressions=2000, clicks=60, conversions=5, spend=300,
+        ctr=0.0,
+    )
+    resp = await client.get(f"{API}/campaigns/", headers=headers)
+    assert resp.status_code == 200
+    campaign = resp.json()["campaigns"][0]
+    assert campaign["ctr"] == pytest.approx(3.0, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_ctr_zero_when_no_clicks(client, db_session):
+    """A campaign with no clicks should still show ctr=0, not error."""
+    headers, doctor_id = await _signup(client, "ctr-zero@synthetic.example.com")
+    await _add_campaign(
+        db_session, doctor_id, "No-Click Campaign",
+        impressions=0, clicks=0, ctr=0.0,
+    )
+    resp = await client.get(f"{API}/campaigns/", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["campaigns"][0]["ctr"] == 0.0
