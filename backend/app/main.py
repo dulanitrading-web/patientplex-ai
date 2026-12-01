@@ -137,7 +137,7 @@ async def _self_ping():
     try:
         import httpx
         async with httpx.AsyncClient() as client:
-            await client.get("https://patientplex-ai-g7ce.onrender.com/health", timeout=10)
+            await client.get(f"{settings.BACKEND_BASE_URL}/health", timeout=10)
         logger.debug("Keep-alive ping sent")
     except Exception:
         pass
@@ -246,14 +246,15 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # --- CORS ---
-_cors_origins = [
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "https://patientplex.ai",
-    "https://www.patientplex.ai",
-    "https://app.patientplex.ai",
-    "https://patientplex-ai.vercel.app",
-]
+_cors_env = os.environ.get("CORS_ORIGINS", "")
+if _cors_env:
+    _cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()]
+else:
+    _cors_origins = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        settings.FRONTEND_BASE_URL,
+    ]
 # Always allow the configured frontend origin (e.g. a non-default local port).
 _frontend_origin = (settings.FRONTEND_BASE_URL or "").rstrip("/")
 if _frontend_origin and _frontend_origin not in _cors_origins:
@@ -383,8 +384,8 @@ async def twilio_diagnostics(request: Request):
     result = {
         "twilio_configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN),
         "twilio_phone_set": bool(settings.TWILIO_PHONE_NUMBER),
-        "sms_webhook_url": f"{settings.BACKEND_BASE_URL}/api/v1/calls/sms" if hasattr(settings, 'BACKEND_BASE_URL') else "https://patientplex-ai-g7ce.onrender.com/api/v1/calls/sms",
-        "call_webhook_url": f"{settings.BACKEND_BASE_URL}/api/v1/calls/incoming" if hasattr(settings, 'BACKEND_BASE_URL') else "https://patientplex-ai-g7ce.onrender.com/api/v1/calls/incoming",
+        "sms_webhook_url": f"{settings.BACKEND_BASE_URL}/api/v1/calls/sms",
+        "call_webhook_url": f"{settings.BACKEND_BASE_URL}/api/v1/calls/incoming",
         "free_llm_configured": bool(settings.FREE_LLM_API_KEY and settings.FREE_LLM_BASE_URL),
         "free_llm_model": settings.FREE_LLM_MODEL if settings.FREE_LLM_API_KEY else None,
         "claude_api_configured": bool(settings.ANTHROPIC_API_KEY or settings.CLAUDE_API_KEY),
