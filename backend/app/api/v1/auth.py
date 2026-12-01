@@ -228,7 +228,7 @@ async def forgot_password(
             if email_service_configured():
                 await send_password_reset_email(
                     email=doctor.email,
-                    name=doctor.clinic_name or doctor.name or "Doctor",
+                    name=doctor.full_name or doctor.clinic_name or "Doctor",
                     reset_token=token,
                 )
                 logger.info("Password reset email sent to %s", body.email)
