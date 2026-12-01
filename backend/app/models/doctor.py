@@ -49,6 +49,14 @@ class Doctor(Base):
     reset_token: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     reset_token_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Email verification
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    email_verification_token: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    email_verification_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Password change tracking (for JWT refresh token rotation)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Clinic details
     clinic_logo: Mapped[str | None] = mapped_column(Text, nullable=True)  # Base64 data URI or URL
     clinic_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -102,6 +110,7 @@ class Doctor(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     onboarding_step: Mapped[int] = mapped_column(Integer, default=1)
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(

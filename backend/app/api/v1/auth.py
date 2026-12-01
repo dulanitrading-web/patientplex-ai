@@ -4,6 +4,7 @@ import hashlib
 import logging
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -19,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import log_audit
 from app.core.config import settings
-from app.core.security import create_access_token, hash_password, verify_password, verify_token
+from app.core.security import create_access_token, create_refresh_token, hash_password, verify_password, verify_token
 from app.db.session import get_db
 from app.models.doctor import Doctor
 from app.schemas.doctor import (
@@ -30,6 +31,7 @@ from app.schemas.doctor import (
 logger = logging.getLogger(__name__)
 
 _RESET_TOKEN_TTL = 3600  # 1 hour
+_VERIFICATION_TOKEN_TTL = 86400  # 24 hours
 
 
 def _hash_reset_token(token: str) -> str:
@@ -64,13 +66,35 @@ async def get_current_doctor(
         doctor_id: str | None = payload.get("sub")
         if doctor_id is None:
             raise credentials_exception
+        if payload.get("type") == "refresh":
+            raise credentials_exception
     except JWTError:
         raise credentials_exception
 
     result = await db.execute(select(Doctor).where(Doctor.id == doctor_id))
     doctor = result.scalar_one_or_none()
-    if doctor is None:
+    if doctor is None or doctor.deleted_at is not None:
         raise credentials_exception
+
+    if doctor.password_changed_at is not None:
+        token_iat = payload.get("iat")
+        if token_iat is not None:
+            issued_at = datetime.fromtimestamp(token_iat, tz=timezone.utc)
+            if issued_at < doctor.password_changed_at:
+                raise credentials_exception
+
+    return doctor
+
+
+async def require_email_verified(
+    doctor: Doctor = Depends(get_current_doctor),
+) -> Doctor:
+    """Return the authenticated doctor only if their email is verified, else 403."""
+    if not doctor.email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please verify your email address before continuing.",
+        )
     return doctor
 
 
@@ -113,18 +137,33 @@ async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depend
         email=body.email,
         phone=body.phone,
         password_hash=hash_password(body.password),
+        email_verified=False,
     )
     db.add(doctor)
     await db.commit()
     await db.refresh(doctor)
 
     access_token = create_access_token(data={"sub": str(doctor.id)})
+    refresh_token = create_refresh_token(data={"sub": str(doctor.id)})
 
     log_audit(action="signup", actor_id=str(doctor.id), resource="auth", details={"email": doctor.email})
+
+    # Send verification email (best-effort — don't block signup)
+    verification_token = secrets.token_urlsafe(32)
+    doctor.email_verification_token = hashlib.sha256(verification_token.encode()).hexdigest()
+    doctor.email_verification_expires = datetime.now(timezone.utc) + timedelta(seconds=_VERIFICATION_TOKEN_TTL)
+    await db.commit()
+
+    try:
+        from app.services.email_service import send_email_verification
+        await send_email_verification(doctor.email, doctor.full_name, verification_token)
+    except Exception:
+        logger.warning("Could not send verification email to %s", doctor.email)
 
     response = JSONResponse(
         content={
             "access_token": access_token,
+            "refresh_token": refresh_token,
             "token_type": "bearer",
             "user": {
                 "full_name": doctor.full_name,
@@ -152,13 +191,18 @@ async def login(request: Request, body: DoctorLogin, db: AsyncSession = Depends(
             detail="Invalid email or password.",
         )
 
+    if doctor.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This account has been deleted.")
+
     access_token = create_access_token(data={"sub": str(doctor.id)})
+    refresh_token = create_refresh_token(data={"sub": str(doctor.id)})
 
     log_audit(action="login", actor_id=str(doctor.id), resource="auth", details={"email": doctor.email})
 
     response = JSONResponse(
         content={
             "access_token": access_token,
+            "refresh_token": refresh_token,
             "token_type": "bearer",
             "user": {
                 "full_name": doctor.full_name,
@@ -171,14 +215,45 @@ async def login(request: Request, body: DoctorLogin, db: AsyncSession = Depends(
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh_token(doctor: Doctor = Depends(get_current_doctor)):
-    """Issue a fresh JWT for the currently authenticated doctor.
+async def refresh_token(
+    token: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    """Exchange a valid refresh token for a new access + refresh token pair.
 
-    Call this before the current token expires to keep the session alive.
-    The old token remains valid until its own expiry — no revocation.
+    The old refresh token is not revoked (stateless JWTs) but callers should
+    discard it and use the new pair. Access tokens used here are rejected.
     """
-    new_token = create_access_token(data={"sub": str(doctor.id)})
-    return TokenResponse(access_token=new_token, token_type="bearer")
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired refresh token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = verify_token(token)
+        if payload.get("type") != "refresh":
+            raise credentials_exception
+        doctor_id = payload.get("sub")
+        if doctor_id is None:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+
+    result = await db.execute(select(Doctor).where(Doctor.id == doctor_id))
+    doctor = result.scalar_one_or_none()
+    if doctor is None or doctor.deleted_at is not None:
+        raise credentials_exception
+
+    if doctor.password_changed_at is not None:
+        token_iat = payload.get("iat")
+        if token_iat is not None:
+            issued_at = datetime.fromtimestamp(token_iat, tz=timezone.utc)
+            if issued_at < doctor.password_changed_at:
+                raise credentials_exception
+
+    new_access = create_access_token(data={"sub": str(doctor.id)})
+    new_refresh = create_refresh_token(data={"sub": str(doctor.id)})
+    return TokenResponse(access_token=new_access, refresh_token=new_refresh, token_type="bearer")
 
 
 @router.get("/me", response_model=DoctorResponse)
@@ -235,7 +310,6 @@ async def forgot_password(
         # Only the sha256 of the token is stored (survives deploys and horizontal
         # scaling); the raw token leaves this process only inside the email.
         token = secrets.token_urlsafe(48)
-        from datetime import datetime, timezone, timedelta
         doctor.reset_token = _hash_reset_token(token)
         doctor.reset_token_expires = datetime.now(timezone.utc) + timedelta(seconds=_RESET_TOKEN_TTL)
         await db.commit()
@@ -280,7 +354,6 @@ async def reset_password(
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using a valid reset token."""
-    from datetime import datetime, timezone
     # The column holds sha256(token), so hash the presented token to look it up.
     result = await db.execute(
         select(Doctor).where(Doctor.reset_token == _hash_reset_token(body.token))
@@ -296,6 +369,7 @@ async def reset_password(
         raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
 
     doctor.password_hash = hash_password(body.new_password)
+    doctor.password_changed_at = datetime.now(timezone.utc)
     doctor.reset_token = None
     doctor.reset_token_expires = None
     await db.commit()
@@ -303,6 +377,57 @@ async def reset_password(
     log_audit(action="password_reset", actor_id=str(doctor.id), resource="auth", details={})
 
     return {"message": "Password has been reset successfully. You can now log in."}
+
+
+@router.post("/verify-email")
+async def verify_email(token: str, db: AsyncSession = Depends(get_db)):
+    """Verify email address using a token sent to the user's inbox."""
+    hashed = hashlib.sha256(token.encode()).hexdigest()
+    result = await db.execute(
+        select(Doctor).where(Doctor.email_verification_token == hashed)
+    )
+    doctor = result.scalar_one_or_none()
+    if not doctor:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token.")
+    if not doctor.email_verification_expires or doctor.email_verification_expires < datetime.now(timezone.utc):
+        doctor.email_verification_token = None
+        doctor.email_verification_expires = None
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Verification link has expired. Request a new one.")
+
+    doctor.email_verified = True
+    doctor.email_verification_token = None
+    doctor.email_verification_expires = None
+    await db.commit()
+
+    log_audit(action="email_verified", actor_id=str(doctor.id), resource="auth", details={})
+    return {"message": "Email verified successfully."}
+
+
+@router.post("/resend-verification")
+@limiter.limit("3/hour")
+async def resend_verification(
+    request: Request,
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Resend email verification link."""
+    if doctor.email_verified:
+        return {"message": "Email is already verified."}
+
+    verification_token = secrets.token_urlsafe(32)
+    doctor.email_verification_token = hashlib.sha256(verification_token.encode()).hexdigest()
+    doctor.email_verification_expires = datetime.now(timezone.utc) + timedelta(seconds=_VERIFICATION_TOKEN_TTL)
+    await db.commit()
+
+    try:
+        from app.services.email_service import send_email_verification
+        await send_email_verification(doctor.email, doctor.full_name, verification_token)
+    except Exception:
+        logger.warning("Could not send verification email to %s", doctor.email)
+        raise HTTPException(status_code=503, detail="Email service is currently unavailable.")
+
+    return {"message": "Verification email sent."}
 
 
 def _ai_provider_integration(status: dict) -> dict:
@@ -358,7 +483,6 @@ async def get_integration_status(
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
     whatsapp_server_ready = bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
 
-    from datetime import datetime, timedelta, timezone
     from sqlalchemy import func
     from app.models.message_delivery import MessageDelivery
     whatsapp_problems = await db.scalar(
@@ -448,3 +572,53 @@ async def get_integration_status(
             "credentials_configured": bool(settings.EXOTEL_API_KEY and settings.EXOTEL_API_TOKEN),
         },
     }
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str
+    confirm_text: str  # must be "DELETE"
+
+
+@router.delete("/account")
+@limiter.limit("3/hour")
+async def delete_account(
+    request: Request,
+    body: DeleteAccountRequest,
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Permanently delete the authenticated doctor's account and all related data.
+
+    Implements DPDP Act right-to-erasure. Requires current password and
+    the confirmation string "DELETE". Cascades through patients, appointments,
+    campaigns, conversations, conversion events, and subscriptions.
+    """
+    if body.confirm_text != "DELETE":
+        raise HTTPException(status_code=400, detail='Type "DELETE" to confirm account deletion.')
+
+    if not verify_password(body.password, doctor.password_hash):
+        raise HTTPException(status_code=403, detail="Incorrect password.")
+
+    doctor_id = doctor.id
+    log_audit(action="account_delete", actor_id=str(doctor_id), resource="auth", details={})
+
+    from sqlalchemy import delete as sa_delete
+    from app.models.call_log import CallLog, ConversionEvent
+    from app.models.conversation import Appointment, Conversation
+    from app.models.campaign import Campaign
+    from app.models.patient import Patient
+    from app.models.billing import Subscription, Invoice
+
+    # FK-safe deletion order
+    await db.execute(sa_delete(ConversionEvent).where(ConversionEvent.doctor_id == doctor_id))
+    await db.execute(sa_delete(CallLog).where(CallLog.doctor_id == doctor_id))
+    await db.execute(sa_delete(Appointment).where(Appointment.doctor_id == doctor_id))
+    await db.execute(sa_delete(Conversation).where(Conversation.doctor_id == doctor_id))
+    await db.execute(sa_delete(Campaign).where(Campaign.doctor_id == doctor_id))
+    await db.execute(sa_delete(Patient).where(Patient.doctor_id == doctor_id))
+    await db.execute(sa_delete(Invoice).where(Invoice.doctor_id == doctor_id))
+    await db.execute(sa_delete(Subscription).where(Subscription.doctor_id == doctor_id))
+    await db.execute(sa_delete(Doctor).where(Doctor.id == doctor_id))
+    await db.commit()
+
+    return {"message": "Account and all associated data have been permanently deleted."}

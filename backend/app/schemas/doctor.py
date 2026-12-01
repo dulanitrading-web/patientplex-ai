@@ -66,9 +66,10 @@ class DoctorLogin(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """JWT token returned after successful authentication."""
+    """JWT tokens returned after successful authentication."""
 
     access_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
 
 
@@ -139,6 +140,7 @@ class DoctorResponse(BaseModel):
     geo_radius_km: int
     monthly_budget: int
     currency: str
+    email_verified: bool = False
     google_calendar_connected: bool
     google_calendar_id: str | None = None
     whatsapp_number: str | None = None

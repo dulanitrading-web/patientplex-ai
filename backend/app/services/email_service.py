@@ -211,7 +211,7 @@ async def send_welcome_email(
                 </div>
             </div>
             <div style="text-align: center; margin: 24px 0;">
-                <a href="https://patientplex-ai.vercel.app/dashboard" style="display: inline-block; background: #10b981; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Open Dashboard →</a>
+                <a href="{settings.FRONTEND_BASE_URL}/dashboard" style="display: inline-block; background: #10b981; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Open Dashboard →</a>
             </div>
             <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;">
             <p style="margin: 0; color: #64748b; font-size: 13px;">Need help? Reply to this email or WhatsApp us.</p>
@@ -246,5 +246,30 @@ async def send_password_reset_email(
     """
     return await send_email(email, subject, html)
 
+
+
+async def send_email_verification(
+    email: str,
+    name: str,
+    verification_token: str,
+) -> dict:
+    """Send email verification link after signup."""
+    from app.core.config import settings as _settings
+    verify_url = f"{_settings.FRONTEND_BASE_URL}/verify-email?token={verification_token}"
+    subject = "Verify your PatientPlex email"
+    html = f"""
+    <div style="font-family: sans-serif; max-width: 520px; margin: 0 auto; padding: 24px;">
+        <div style="border: 1px solid #e2e8f0; padding: 24px; border-radius: 12px;">
+            <h2 style="margin: 0 0 16px; color: #0f172a;">Verify Your Email</h2>
+            <p style="margin: 0 0 16px; color: #334155;">Hi {name},</p>
+            <p style="margin: 0 0 20px; color: #334155;">Welcome to PatientPlex AI! Please verify your email:</p>
+            <div style="text-align: center; margin: 24px 0;">
+                <a href="{verify_url}" style="display: inline-block; background: #10b981; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify Email</a>
+            </div>
+            <p style="margin: 16px 0 0; color: #94a3b8; font-size: 13px;">This link expires in 24 hours.</p>
+        </div>
+    </div>
+    """
+    return await send_email(email, subject, html)
 
 email_service_configured = _is_configured
