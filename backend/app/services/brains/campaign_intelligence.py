@@ -587,15 +587,20 @@ class CampaignIntelligence:
         return {"campaigns": recommendations}
 
     def _reallocate_budget(self, campaigns, monthly_budget) -> dict:
-        """Reallocate budget from underperformers to winners."""
-        if not campaigns:
-            return {"reallocation": [], "reason": "No campaigns to reallocate"}
+        """Reallocate budget from underperformers to winners.
+
+        Only ACTIVE campaigns participate — paused, draft, error, and completed
+        campaigns are excluded so they don't dilute the budget.
+        """
+        active = [c for c in campaigns if c.get("status", "").upper() == "ACTIVE"]
+        if not active:
+            return {"reallocation": [], "reason": "No active campaigns to reallocate"}
 
         daily_budget = round(monthly_budget / 30.4)
 
         # Score each campaign
         scored = []
-        for c in campaigns:
+        for c in active:
             conv = c.get("conversions", 0)
             spend = c.get("spend_inr", 0)
             clicks = c.get("clicks", 0)
@@ -626,7 +631,7 @@ class CampaignIntelligence:
         reallocation = []
         for c in scored:
             share = c["_score"] / total_score
-            new_daily = max(round(daily_budget * share), 100)
+            new_daily = round(daily_budget * share)
             old_daily = c.get("daily_budget_inr", 0)
 
             action = "increase" if new_daily > old_daily * 1.15 else "decrease" if new_daily < old_daily * 0.85 else "keep"

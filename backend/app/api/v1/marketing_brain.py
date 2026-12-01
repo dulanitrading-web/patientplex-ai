@@ -63,16 +63,25 @@ async def campaign_intelligence_analysis(
     - Prioritized action list (what to do first)
     """
     from sqlalchemy import select
-    from app.models.campaign import Campaign, AdPlatform
+    from app.models.campaign import Campaign, AdPlatform, CampaignStatus
 
     result = await db.execute(
-        select(Campaign).where(Campaign.doctor_id == doctor.id)
+        select(Campaign).where(
+            Campaign.doctor_id == doctor.id,
+            Campaign.status.notin_([
+                CampaignStatus.COMPLETED,
+                CampaignStatus.DRAFT,
+            ]),
+        )
     )
     campaigns = result.scalars().all()
 
-    # Transform to dicts for the intelligence engine
     campaign_data = []
     for c in campaigns:
+        ctr_pct = c.ctr if c.ctr else (
+            round(c.clicks / c.impressions * 100, 2)
+            if c.impressions and c.clicks else 0.0
+        )
         campaign_data.append({
             "name": c.name,
             "campaign_type": c.campaign_type or "SEARCH",
@@ -84,10 +93,20 @@ async def campaign_intelligence_analysis(
             "impressions": c.impressions,
             "conversions": c.conversions,
             "cpc": c.cpc,
-            "ctr": c.ctr,
+            "ctr": ctr_pct,
             "bid_strategy": c.campaign_type or "MAXIMIZE_CLICKS",
             "keywords": c.keywords or [],
         })
+
+    from app.models.call_log import ConversionEvent
+    from sqlalchemy import func, and_
+
+    internal_result = await db.execute(
+        select(func.count(ConversionEvent.id)).where(
+            ConversionEvent.doctor_id == doctor.id,
+        )
+    )
+    internal_conversions = internal_result.scalar() or 0
 
     specialty = doctor.specialty.value if doctor.specialty else "DENTIST"
     monthly_budget = doctor.monthly_budget or 0
@@ -96,6 +115,16 @@ async def campaign_intelligence_analysis(
     analysis["doctor_id"] = str(doctor.id)
     analysis["clinic_name"] = doctor.clinic_name
     analysis["monthly_budget"] = monthly_budget
+
+    ad_platform_conversions = sum(c.get("conversions", 0) for c in campaign_data)
+    if ad_platform_conversions > 0 and internal_conversions == 0:
+        analysis.setdefault("account_health", {}).setdefault("issues", []).insert(0, {
+            "severity": "HIGH",
+            "issue": "Ad platforms report conversions but PatientPlex has tracked none internally",
+            "action": "Verify conversion tracking is wired up — ensure appointment bookings fire conversion events",
+        })
+
+    analysis["internal_conversions"] = internal_conversions
 
     return analysis
 
