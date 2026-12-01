@@ -72,9 +72,12 @@ _CATEGORIES: dict[str, tuple[str, str, bool]] = {
         False,
     ),
     "recipient_not_allowed": (
-        "The recipient is not on the test number's allowed list",
-        "Meta test numbers can only message up to 5 verified recipients. Add the recipient in "
-        "Meta for Developers → WhatsApp → API Setup → 'To' list, or switch to the production number.",
+        "Your WhatsApp app is in Development mode — it can only message pre-approved test numbers",
+        "To go live: 1) In Meta for Developers → your app → Settings → Basic, toggle App Mode "
+        "from 'Development' to 'Live'. 2) Complete Meta Business Verification in Business Settings → "
+        "Security Center if prompted. 3) In WhatsApp → API Setup, register your production phone "
+        "number (not the Meta test number). Until then, add recipients in API Setup → 'To' field "
+        "(max 5 numbers).",
         False,
     ),
     "outside_service_window": (
@@ -114,6 +117,13 @@ _CATEGORIES: dict[str, tuple[str, str, bool]] = {
         "Meta is throttling WhatsApp requests",
         "Wait and retry. If this persists, check WhatsApp Manager → Insights for messaging limits.",
         True,
+    ),
+    "test_number": (
+        "Using a Meta test phone number — real patients cannot message this number",
+        "Register your own business phone number in WhatsApp Manager → Phone numbers. "
+        "Then copy the new Phone Number ID into Render as WHATSAPP_PHONE_NUMBER_ID. "
+        "Also switch the Meta app from Development to Live mode in App Settings → Basic.",
+        False,
     ),
     "webhook_not_subscribed": (
         "The Meta app is not subscribed to this WhatsApp Business Account's webhooks",
@@ -470,6 +480,33 @@ class WhatsAppService:
                 return {**result, **_summary(blocking)}
 
             warnings: list[str] = []
+
+            # Detect Meta test phone numbers (+1 555 xxx xxxx) which can only
+            # reach 5 pre-approved recipients and cannot receive inbound messages
+            # from real patients.
+            display = _digits(phone.get("display_phone_number"))
+            is_test_number = display.startswith("1555") and len(display) == 11
+            if is_test_number:
+                warnings.append("test_number")
+                checks.append({
+                    "name": "production_readiness",
+                    "ok": False,
+                    "detail": (
+                        "You are using a Meta test phone number (+1 555 …). It can only send "
+                        "to 5 pre-approved numbers and cannot receive real patient messages. "
+                        "To go live: register your own business phone number in WhatsApp Manager → "
+                        "Phone numbers, then update WHATSAPP_PHONE_NUMBER_ID in Render."
+                    ),
+                })
+            else:
+                code_status = str(phone.get("code_verification_status") or "").upper()
+                if code_status and code_status not in ("VERIFIED", "NOT_VERIFIED"):
+                    checks.append({"name": "production_readiness", "ok": None,
+                                   "detail": f"Phone verification status: {code_status}"})
+                else:
+                    checks.append({"name": "production_readiness", "ok": True,
+                                   "detail": "Using a production phone number"})
+
             if str(phone.get("name_status") or "").upper() in ("DECLINED", "PENDING_REVIEW", "NONE", "EXPIRED"):
                 warnings.append("display_name_not_approved")
 

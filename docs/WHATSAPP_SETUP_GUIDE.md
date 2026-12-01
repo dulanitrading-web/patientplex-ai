@@ -105,13 +105,36 @@ completed before testing.
 
 ---
 
-## 5. Verify Connection
+## 5. Switch Meta App to Live Mode
+
+> **This is the most common issue.** While the app is in Development mode, you can
+> only send messages to 5 pre-approved test numbers, and real patients cannot
+> message you. PatientPlex will show "recipient not allowed" errors.
+
+1. Go to **developers.facebook.com** → your app → **Settings** → **Basic**
+2. At the top, change **App Mode** from **Development** to **Live**
+3. If prompted, complete **Meta Business Verification**:
+   - Go to **business.facebook.com** → **Settings** → **Security Center**
+   - Upload business documents and verify your business
+4. After going Live, register your **production phone number**:
+   - WhatsApp Manager → **Phone numbers** → **Add phone number**
+   - Complete SMS/voice verification
+   - Copy the new **Phone Number ID** → update `WHATSAPP_PHONE_NUMBER_ID` in Render
+
+> **Note:** The Meta test number (+1 555 xxx xxxx) cannot receive real inbound
+> messages. You **must** register your own business number to receive patient
+> messages and use the AI receptionist.
+
+---
+
+## 6. Verify Connection
 
 1. Log in to PatientPlex → **Settings** → **Integrations**
 2. Click **Check Connection** next to WhatsApp
 3. The panel shows:
    - Token validity and scopes
    - Phone number status (registered/not)
+   - **Production readiness** — detects if you're using a test number
    - Webhook subscription status
    - Inbound routing (your phone matches a clinic)
 4. All green → click **Send Test Message**
@@ -119,7 +142,7 @@ completed before testing.
 
 ---
 
-## 6. Message Templates (Optional)
+## 7. Message Templates (Optional)
 
 For messages sent **outside the 24-hour customer service window** (e.g., appointment
 reminders the next day), you need approved Meta message templates.
@@ -136,13 +159,16 @@ reminders the next day), you need approved Meta message templates.
 
 ---
 
-## 7. Go Live Checklist
+## 8. Go Live Checklist
 
+- [ ] **Meta app is in Live mode** (not Development) — Settings → Basic → App Mode
+- [ ] Meta Business Verification completed (Security Center)
+- [ ] **Production phone number** registered (not Meta test number +1 555…)
 - [ ] System User token (not temporary) set as `WHATSAPP_API_TOKEN`
 - [ ] `WHATSAPP_APP_SECRET` set for webhook signature verification
 - [ ] Webhook verified and subscribed to `messages` field
 - [ ] Phone number registered and verified in WhatsApp Manager
-- [ ] "Check Connection" in PatientPlex shows all green
+- [ ] "Check Connection" in PatientPlex shows all green (including production readiness)
 - [ ] "Send Test Message" delivers successfully
 - [ ] AI receptionist replies to a real inbound message
 - [ ] Message templates approved (if using reminders/confirmations)
@@ -151,6 +177,11 @@ reminders the next day), you need approved Meta message templates.
 ---
 
 ## Troubleshooting
+
+### "Recipient not allowed" / "not added in test numbers"
+- Your Meta app is still in **Development mode** — it can only send to 5 pre-approved numbers
+- Fix: Switch to Live mode (see Step 5 above) and register a production phone number
+- Temporary workaround: Add the recipient in Meta for Developers → WhatsApp → API Setup → "To" field
 
 ### Webhook verification fails
 - Ensure the backend is running and reachable at the callback URL

@@ -709,7 +709,7 @@ class AIReceptionist:
 
             # Handle tool calls from Groq (OpenAI format → Claude format)
             tool_calls = message.get("tool_calls", [])
-            if tool_calls and finish_reason == "tool_calls":
+            if tool_calls and finish_reason in ("tool_calls", "stop"):
                 content = []
                 for tc in tool_calls:
                     fn = tc.get("function", {})
