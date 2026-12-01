@@ -159,7 +159,6 @@ class ConversionBridge:
         doctor_id: UUID,
         patient_phone: str,
         treatment: str,
-        gclid: str | None = None,
     ) -> dict:
         """Track that a patient actually showed up — the highest-value conversion.
 
@@ -172,18 +171,11 @@ class ConversionBridge:
             doctor_id=doctor_id,
             patient_phone=patient_phone,
             stage=ConversionStage.PATIENT_ATTENDED,
+            source_channel="direct",
             treatment=treatment,
-            conversion_value=conversion_value,
-            gclid=gclid,
+            revenue_inr=conversion_value,
         )
         self.db.add(event)
-
-        if gclid:
-            await self._upload_to_google_ads(
-                doctor_id, gclid, CONVERSION_ACTIONS["appointment_attended"],
-                conversion_value, datetime.now(timezone.utc),
-            )
-
         await self.db.flush()
 
         return {
@@ -197,30 +189,22 @@ class ConversionBridge:
         doctor_id: UUID,
         patient_phone: str,
         source_campaign_id: UUID | None = None,
-        gclid: str | None = None,
     ) -> dict:
         """Track a WhatsApp conversation as a lead conversion.
 
         This is a lighter conversion — the patient engaged but hasn't booked yet.
-        Still valuable for Google Ads optimization (shows interest).
+        Still valuable for ad platform optimization (shows interest).
         """
         event = ConversionEvent(
             doctor_id=doctor_id,
             patient_phone=patient_phone,
             stage=ConversionStage.WHATSAPP_STARTED,
             source_channel="whatsapp",
-            source_campaign_id=source_campaign_id,
-            conversion_value=500,  # ₹500 lead value
-            gclid=gclid,
+            campaign_id=source_campaign_id,
+            revenue_inr=500,
         )
         self.db.add(event)
         await self.db.flush()
-
-        if gclid:
-            await self._upload_to_google_ads(
-                doctor_id, gclid, CONVERSION_ACTIONS["whatsapp_lead"],
-                500, datetime.now(timezone.utc),
-            )
 
         return {"event": "whatsapp_lead", "conversion_value": 500}
 
@@ -230,7 +214,6 @@ class ConversionBridge:
         caller_phone: str,
         duration_seconds: int,
         source_campaign_id: UUID | None = None,
-        gclid: str | None = None,
     ) -> dict:
         """Track a phone call as a conversion.
 
@@ -253,18 +236,11 @@ class ConversionBridge:
             patient_phone=caller_phone,
             stage=ConversionStage.CALL_CONNECTED,
             source_channel="phone",
-            source_campaign_id=source_campaign_id,
-            conversion_value=value,
-            gclid=gclid,
+            campaign_id=source_campaign_id,
+            revenue_inr=value,
         )
         self.db.add(event)
         await self.db.flush()
-
-        if gclid:
-            await self._upload_to_google_ads(
-                doctor_id, gclid, CONVERSION_ACTIONS["phone_call"],
-                value, datetime.now(timezone.utc),
-            )
 
         return {
             "event": "phone_call",
@@ -299,7 +275,7 @@ class ConversionBridge:
             ConversionStage.CALL_CONNECTED,
         )]
 
-        total_revenue = sum(e.conversion_value or 0 for e in attended)
+        total_revenue = sum(e.revenue_inr or 0 for e in attended)
 
         # Get total ad spend for the period
         campaign_result = await self.db.execute(

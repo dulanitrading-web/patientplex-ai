@@ -68,32 +68,13 @@ async def run_campaign_sync():
 
 
 async def run_optimization():
-    """Run auto-optimization on all doctors' campaigns.
+    """Placeholder — the old optimization_engine was removed (dead code).
 
-    The optimization engine analyzes performance and makes
-    data-driven adjustments: bid changes, budget reallocation,
-    keyword pausing, negative keyword additions.
+    Campaign intelligence now lives in
+    app.services.brains.campaign_intelligence and runs on-demand through
+    the /campaigns/launch and /intelligence/* endpoints.
     """
-    logger.info("Running campaign optimization cycle...")
-    from sqlalchemy import select
-    from app.models.doctor import Doctor
-    from app.services.optimization_engine import CampaignOptimizer
-
-    async with async_session_factory() as db:
-        result = await db.execute(
-            select(Doctor.id).where(Doctor.is_active == True, Doctor.onboarding_completed == True)
-        )
-        doctor_ids = result.scalars().all()
-
-        for doctor_id in doctor_ids:
-            try:
-                optimizer = CampaignOptimizer(db)
-                report = await optimizer.run_optimization_cycle(doctor_id)
-                logger.info("Optimization for doctor %s: %s", doctor_id, report.get("status"))
-            except Exception as exc:
-                logger.error("Optimization failed for doctor %s: %s", doctor_id, exc)
-
-    logger.info("Optimization cycle complete — %d doctors processed", len(doctor_ids))
+    logger.info("Campaign optimization is handled on-demand; nothing to do.")
 
 
 async def run_cache_warmup():
