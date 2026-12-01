@@ -12,10 +12,53 @@ Provides:
 
 import logging
 from datetime import datetime, timezone
+from urllib.parse import urlparse, urlunparse
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+# ─── Truthful audit/report states ───
+#
+# Every audit and report call returns a dict with an explicit ``status``:
+#   ok | url_required | invalid_url | not_configured | provider_error
+# Scores, checks and measurements are ONLY present when status == "ok", and
+# they only ever come from a real crawl of the clinic's live website. When no
+# audit provider is wired up the service says so; it never invents a score, a
+# check result or a measurement, and it never reports a failure as a number.
+AUDIT_OK = "ok"
+AUDIT_URL_REQUIRED = "url_required"
+AUDIT_INVALID_URL = "invalid_url"
+AUDIT_NOT_CONFIGURED = "not_configured"
+AUDIT_PROVIDER_ERROR = "provider_error"
+
+# Settings a live on-page audit would need. None of them exist in this build,
+# so the audit reports "not configured" rather than guessing at results.
+AUDIT_REQUIRED_SETTINGS = ("SEO_AUDIT_API_KEY", "SEO_AUDIT_PROVIDER")
+
+# Settings a live organic-performance report would need (Search Console +
+# the GA4 property that already backs the GA4 dashboard).
+REPORT_REQUIRED_SETTINGS = ("SEARCH_CONSOLE_SITE_URL", "GA4_PROPERTY_ID")
+
+# What a live audit would inspect. Names only — no statuses, no verdicts, so
+# this can be shown as "what we will check" without implying it was checked.
+AUDIT_COVERAGE = [
+    "Title tag",
+    "Meta description",
+    "H1 / H2 structure",
+    "Schema markup (MedicalBusiness, Physician)",
+    "Image alt text",
+    "Core Web Vitals / page speed",
+    "Mobile friendliness",
+    "Internal linking",
+    "SSL certificate",
+    "robots.txt and sitemap",
+]
+
+
+def _missing_settings(names) -> list[str]:
+    """Names of required settings that are absent or blank."""
+    return [n for n in names if not str(getattr(settings, n, "") or "").strip()]
 
 
 class SEOService:
@@ -23,40 +66,104 @@ class SEOService:
 
     # ─── On-Page SEO Audit ───
 
-    async def audit_website(self, doctor, url: str = "") -> dict:
-        """Run a comprehensive on-page SEO audit.
+    def clinic_site_url(self, doctor) -> str | None:
+        """The clinic's own website, if PatientPlex actually knows one.
 
-        Checks: title tags, meta descriptions, H1/H2 structure, image alt text,
-        page speed indicators, mobile-friendliness, schema markup, internal linking.
+        Only the published PatientPlex site (``subdomain_slug``) is a URL we
+        know exists. A clinic name is not a domain, so nothing is guessed from
+        it — callers get ``None`` and must ask the doctor for the URL.
         """
-        clinic_url = url or f"https://{doctor.clinic_name.lower().replace(' ', '-')}.patientplex.ai"
+        slug = str(getattr(doctor, "subdomain_slug", "") or "").strip()
+        if slug:
+            return f"https://{slug}.patientplex.ai"
+        return None
 
-        # Demo mode — return structured audit
+    @staticmethod
+    def _normalise_url(raw: str) -> str | None:
+        """Return a normalised http(s) URL, or None if it is not usable."""
+        candidate = (raw or "").strip()
+        if not candidate:
+            return None
+        if "://" not in candidate:
+            candidate = f"https://{candidate}"
+        parsed = urlparse(candidate)
+        if parsed.scheme not in ("http", "https"):
+            return None
+        host = parsed.netloc.strip()
+        # Needs a dot-separated hostname; reject "localhost", spaces, bare words.
+        if not host or " " in host or "." not in host or host.startswith(".") or host.endswith("."):
+            return None
+        return urlunparse((parsed.scheme, host, parsed.path or "/", "", parsed.query, ""))
+
+    async def audit_website(self, doctor, url: str = "") -> dict:
+        """Run an on-page SEO audit of the clinic's website.
+
+        Returns an explicit status. A score and check results are returned only
+        when a live crawl actually produced them; otherwise the response says
+        what is missing. No figure in this response is ever estimated.
+        """
+        suggested = self.clinic_site_url(doctor)
+
+        if not (url or "").strip():
+            return {
+                "status": AUDIT_URL_REQUIRED,
+                "url": None,
+                "suggested_url": suggested,
+                "message": "No website address to audit yet.",
+                "action": (
+                    "Enter the clinic's website URL above and press Run Audit."
+                    if not suggested
+                    else "Confirm the website URL above and press Run Audit."
+                ),
+                "audit_coverage": AUDIT_COVERAGE,
+            }
+
+        normalised = self._normalise_url(url)
+        if not normalised:
+            return {
+                "status": AUDIT_INVALID_URL,
+                "url": None,
+                "suggested_url": suggested,
+                "message": f"{url.strip()!r} is not a valid website address.",
+                "action": "Enter a full address, for example https://yourclinic.com",
+                "audit_coverage": AUDIT_COVERAGE,
+            }
+
+        missing = _missing_settings(AUDIT_REQUIRED_SETTINGS)
+        if missing:
+            logger.info(
+                "SEO audit unavailable: state=%s missing=%s", AUDIT_NOT_CONFIGURED, ",".join(missing),
+            )
+            return {
+                "status": AUDIT_NOT_CONFIGURED,
+                "url": normalised,
+                "suggested_url": suggested,
+                "missing": missing,
+                "message": (
+                    "No live SEO audit provider is connected, so this site has not been "
+                    "crawled. PatientPlex will not show a score it has not measured."
+                ),
+                "action": (
+                    "Ask your PatientPlex administrator to configure an on-page audit "
+                    "provider on the server. Until then, use the checklist below manually."
+                ),
+                "audit_coverage": AUDIT_COVERAGE,
+            }
+
+        # A provider is configured but this build has no crawler wired to it.
+        # Say so rather than returning an unmeasured score.
+        logger.warning(
+            "SEO audit provider configured but no crawler implementation is available (url=%s)",
+            normalised,
+        )
         return {
-            "demo_mode": True,
-            "url": clinic_url,
-            "score": 72,
-            "max_score": 100,
-            "checks": [
-                {"name": "Title Tag", "status": "warning", "detail": "Title is 67 chars — keep under 60 for Google display", "priority": "high"},
-                {"name": "Meta Description", "status": "pass", "detail": "155 characters, includes target keyword", "priority": "high"},
-                {"name": "H1 Tag", "status": "pass", "detail": "Single H1 with primary keyword", "priority": "high"},
-                {"name": "Schema Markup", "status": "fail", "detail": "No MedicalBusiness schema found — adding this improves local search", "priority": "high"},
-                {"name": "Image Alt Text", "status": "warning", "detail": "3 of 8 images missing alt text", "priority": "medium"},
-                {"name": "Page Speed", "status": "warning", "detail": "LCP 3.2s — target under 2.5s", "priority": "medium"},
-                {"name": "Mobile Friendly", "status": "pass", "detail": "Responsive layout, touch targets OK", "priority": "high"},
-                {"name": "Internal Links", "status": "warning", "detail": "Treatment pages have no cross-links", "priority": "low"},
-                {"name": "SSL Certificate", "status": "pass", "detail": "HTTPS active, certificate valid", "priority": "high"},
-                {"name": "Robots.txt", "status": "pass", "detail": "Properly configured", "priority": "medium"},
-            ],
-            "recommendations": [
-                "Add MedicalBusiness and Physician schema markup for rich snippets in search",
-                "Shorten title tag to under 60 characters",
-                "Add alt text to 3 missing images with treatment-relevant keywords",
-                "Optimize LCP — compress hero image and defer non-critical CSS",
-                "Add internal links between related treatment pages",
-            ],
-            "message": "Connect your website URL for a live SEO audit",
+            "status": AUDIT_PROVIDER_ERROR,
+            "url": normalised,
+            "suggested_url": suggested,
+            "reason": "audit_engine_unavailable",
+            "message": "The SEO audit engine did not return a result for this site.",
+            "action": "Press Run Audit to try again, or contact PatientPlex support.",
+            "audit_coverage": AUDIT_COVERAGE,
         }
 
     # ─── Keyword Research ───
@@ -94,6 +201,13 @@ class SEOService:
 
         return {
             "demo_mode": True,
+            # The figures below are a built-in starter list, NOT live Keyword
+            # Planner data for this clinic. Labelled so the UI can say so.
+            "source": "sample_list",
+            "message": (
+                "Illustrative keyword ideas with placeholder volume and CPC figures — "
+                "not live search data for your clinic."
+            ),
             "specialty": specialty,
             "city": city,
             "keywords": keywords,
@@ -173,42 +287,32 @@ class SEOService:
         Tracks: organic traffic, keyword rankings, page performance,
         backlinks, and local SEO metrics.
         """
+        missing = _missing_settings(REPORT_REQUIRED_SETTINGS)
+        if missing:
+            logger.info(
+                "SEO report unavailable: state=%s missing=%s", AUDIT_NOT_CONFIGURED, ",".join(missing),
+            )
+            return {
+                "status": AUDIT_NOT_CONFIGURED,
+                "period": f"Last {days} days",
+                "missing": missing,
+                "message": (
+                    "Google Search Console is not connected, so there is no organic "
+                    "traffic or ranking data to report."
+                ),
+                "action": (
+                    "Ask your PatientPlex administrator to connect Google Search Console "
+                    "and set the GA4 property on the server."
+                ),
+            }
+
+        logger.warning("SEO report requested but no Search Console client is available")
         return {
-            "demo_mode": True,
+            "status": AUDIT_PROVIDER_ERROR,
             "period": f"Last {days} days",
-            "organic_traffic": {
-                "sessions": 847,
-                "users": 612,
-                "pageviews": 2340,
-                "avg_session_duration": "2m 18s",
-                "bounce_rate": "45.2%",
-                "trend": "+12% vs previous period",
-            },
-            "top_pages": [
-                {"page": "/", "views": 892, "avg_time": "1:45"},
-                {"page": "/treatments/teeth-whitening", "views": 234, "avg_time": "3:12"},
-                {"page": "/treatments/dental-implants", "views": 189, "avg_time": "2:56"},
-                {"page": "/about", "views": 121, "avg_time": "1:20"},
-                {"page": "/blog/cost-of-braces", "views": 98, "avg_time": "4:05"},
-            ],
-            "keyword_rankings": [
-                {"keyword": "dentist near me", "position": 8, "change": "+3"},
-                {"keyword": "teeth whitening cost", "position": 12, "change": "+5"},
-                {"keyword": "dental clinic", "position": 15, "change": "+2"},
-            ],
-            "local_seo": {
-                "gmb_views": 1240,
-                "gmb_searches": 890,
-                "gmb_actions": 156,
-                "map_pack_appearances": 45,
-            },
-            "recommendations": [
-                "Publish 2 blog posts targeting 'dental implants cost' and 'braces vs aligners'",
-                "Add FAQ schema to top 3 treatment pages",
-                "Get 5 new Google reviews this month to improve local pack ranking",
-                "Fix 3 broken internal links found on treatment pages",
-            ],
-            "message": "Connect Google Search Console and GA4 for live SEO data",
+            "reason": "report_engine_unavailable",
+            "message": "No organic performance data was returned for this period.",
+            "action": "Try again shortly, or contact PatientPlex support.",
         }
 
 

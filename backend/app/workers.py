@@ -19,11 +19,15 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.core.audit import configure_audit_logging
 from app.core.job_lock import run_exclusive
 from app.db.session import async_session_factory
 from app.services.reminder_service import ReminderService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
+# Audit records carry structured `extra` fields that the plain-message format
+# above drops; route them through the JSON formatter instead.
+configure_audit_logging()
 logger = logging.getLogger("patientplex.workers")
 
 

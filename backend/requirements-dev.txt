@@ -1,0 +1,15 @@
+# PatientPlex AI — development/test dependencies
+#
+# Not installed in the production Docker image. Install alongside the runtime
+# deps to run the test suite from a fresh clone:
+#
+#     pip install -r requirements.txt -r requirements-dev.txt
+#     pytest -q
+#
+# Pinned to the versions the suite is known to pass on.
+
+pytest==9.2.0
+pytest-asyncio==1.5.0
+
+# Async SQLite driver — tests/conftest.py runs against sqlite+aiosqlite
+aiosqlite==0.22.1

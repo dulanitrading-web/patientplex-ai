@@ -11,6 +11,7 @@ import {
   Target,
   BarChart3,
   ArrowRight,
+  AlertTriangle,
 } from "lucide-react";
 import {
   getConversionFunnel,
@@ -117,6 +118,33 @@ function toChannels(res: AttributionResponse | null): ChannelRow[] {
     .sort((a, b) => b.count - a.count);
 }
 
+/* Which part of the page a failed request belongs to, for the error banner. */
+type Section = "funnel" | "attribution" | "campaigns" | "appointments" | "leads";
+
+const SECTION_LABELS: Record<Section, string> = {
+  funnel: "the conversion funnel",
+  attribution: "source attribution",
+  campaigns: "campaign totals",
+  appointments: "appointment figures",
+  leads: "enquiry figures",
+};
+
+type SectionErrors = Partial<Record<Section, string>>;
+
+/** A human-readable reason a settled request produced nothing usable. */
+function failureMessage(r: PromiseSettledResult<unknown>): string {
+  if (r.status === "rejected") {
+    const reason: unknown = r.reason;
+    return reason instanceof Error && reason.message ? reason.message : "The request failed.";
+  }
+  return "The server returned data for a different period.";
+}
+
+function joinLabels(labels: string[]): string {
+  if (labels.length <= 1) return labels[0] ?? "";
+  return `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}`;
+}
+
 /** Resolve a settled request to its value only when it is a real payload for this range. */
 function valueOf<T>(r: PromiseSettledResult<unknown>, isValid: (v: T) => boolean): T | null {
   if (r.status !== "fulfilled" || !r.value || typeof r.value !== "object") return null;
@@ -132,6 +160,7 @@ export default function AnalyticsPage() {
   const [campaigns, setCampaigns] = useState<CampaignOverview | null>(null);
   const [appointments, setAppointments] = useState<AppointmentStats | null>(null);
   const [leads, setLeads] = useState<LeadStatsResponse | null>(null);
+  const [errors, setErrors] = useState<SectionErrors>({});
   const requestId = useRef(0);
 
   const loadAnalytics = useCallback(async (rangeDays: number) => {
@@ -148,13 +177,28 @@ export default function AnalyticsPage() {
     // A slower response for a previous range must not overwrite the current one.
     if (id !== requestId.current) return;
 
+    const funnelValue = valueOf<FunnelResponse>(funnelRes, (v) => v.period_days === rangeDays);
+    const attrValue = valueOf<AttributionResponse>(attrRes, (v) => v.period_days === rangeDays);
+    const apptValue = valueOf<AppointmentStats>(apptRes, (v) => v.period_days === rangeDays);
+    const leadValue = valueOf<LeadStatsResponse>(leadRes, (v) => v.period === period);
+    const campValue = valueOf<CampaignOverview>(campRes, (v) => typeof v.total_campaigns === "number");
+
     // Every range-scoped value is replaced (or cleared) on each load so a
     // failed request never leaves the previous range's numbers on screen.
-    setFunnel(toFunnelStages(valueOf<FunnelResponse>(funnelRes, (v) => v.period_days === rangeDays)));
-    setChannels(toChannels(valueOf<AttributionResponse>(attrRes, (v) => v.period_days === rangeDays)));
-    setAppointments(valueOf<AppointmentStats>(apptRes, (v) => v.period_days === rangeDays));
-    setLeads(valueOf<LeadStatsResponse>(leadRes, (v) => v.period === period));
-    setCampaigns(valueOf<CampaignOverview>(campRes, (v) => typeof v.total_campaigns === "number"));
+    setFunnel(toFunnelStages(funnelValue));
+    setChannels(toChannels(attrValue));
+    setAppointments(apptValue);
+    setLeads(leadValue);
+    setCampaigns(campValue);
+
+    // A section with no usable payload is an error, not an empty account.
+    const next: SectionErrors = {};
+    if (!funnelValue) next.funnel = failureMessage(funnelRes);
+    if (!attrValue) next.attribution = failureMessage(attrRes);
+    if (!apptValue) next.appointments = failureMessage(apptRes);
+    if (!leadValue) next.leads = failureMessage(leadRes);
+    if (!campValue) next.campaigns = failureMessage(campRes);
+    setErrors(next);
     setLoading(false);
   }, []);
 
@@ -201,6 +245,11 @@ export default function AnalyticsPage() {
   const maxFunnelCount = Math.max(...funnelStages.map((s) => s.count), 1);
   const rangeLabel = `last ${days} days`;
 
+  const failedSections = (Object.keys(errors) as Section[]).filter((s) => errors[s]);
+  // The funnel falls back to CRM counts, so it is only unavailable when every source failed.
+  const funnelUnavailable = !!errors.funnel && !!errors.leads && !!errors.appointments;
+  const retry = () => loadAnalytics(days);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -230,6 +279,17 @@ export default function AnalyticsPage() {
           ))}
         </div>
       </div>
+
+      {failedSections.length > 0 && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">
+            Could not load {joinLabels(failedSections.map((s) => SECTION_LABELS[s]))}. No figures are
+            shown for {failedSections.length > 1 ? "those sections" : "that section"}.
+          </span>
+          <button onClick={retry} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
 
       {/* KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
@@ -262,14 +322,14 @@ export default function AnalyticsPage() {
           icon={<Target className="w-5 h-5" />}
           label="Cost per Conversion"
           value={lifetimeCostPerConversion !== null ? `₹${fmt(lifetimeCostPerConversion)}` : "—"}
-          sub="All time (ad platforms)"
+          sub={errors.campaigns ? "Unavailable" : "All time (ad platforms)"}
           color="cyan"
         />
         <KpiCard
           icon={<IndianRupee className="w-5 h-5" />}
           label="Ad Spend"
           value={campaigns ? `₹${fmt(lifetimeSpend)}` : "—"}
-          sub="All time (ad platforms)"
+          sub={errors.campaigns ? "Unavailable" : "All time (ad platforms)"}
           color="amber"
         />
       </div>
@@ -282,6 +342,9 @@ export default function AnalyticsPage() {
             <TrendingUp className="w-5 h-5 text-emerald-600" /> Conversion Funnel
             <span className="text-xs font-normal text-slate-500">{rangeLabel}</span>
           </h3>
+          {funnelUnavailable ? (
+            <SectionError what="the conversion funnel" detail={errors.funnel} onRetry={retry} />
+          ) : (
           <div className="space-y-4">
             {funnelStages.map((stage, i) => {
               const widthPct = maxFunnelCount > 0 ? Math.max((stage.count / maxFunnelCount) * 100, 4) : 4;
@@ -318,6 +381,7 @@ export default function AnalyticsPage() {
               );
             })}
           </div>
+          )}
         </div>
 
         {/* Source Attribution */}
@@ -326,7 +390,9 @@ export default function AnalyticsPage() {
             <BarChart3 className="w-5 h-5 text-cyan-600" /> Source Attribution
             <span className="text-xs font-normal text-slate-500">bookings, {rangeLabel}</span>
           </h3>
-          {channels.length === 0 ? (
+          {errors.attribution ? (
+            <SectionError what="source attribution" detail={errors.attribution} onRetry={retry} />
+          ) : channels.length === 0 ? (
             <div className="text-center py-8">
               <BarChart3 className="w-10 h-10 text-slate-700 mx-auto mb-2" />
               <p className="text-slate-600 text-sm">No attributed bookings in this period.</p>
@@ -374,7 +440,9 @@ export default function AnalyticsPage() {
           <IndianRupee className="w-5 h-5 text-amber-600" /> Campaign Performance Summary
           <span className="text-xs font-normal text-slate-500">all time — not affected by the date range</span>
         </h3>
-        {!campaigns || campaigns.total_campaigns === 0 ? (
+        {errors.campaigns ? (
+          <SectionError what="campaign totals" detail={errors.campaigns} onRetry={retry} />
+        ) : !campaigns || campaigns.total_campaigns === 0 ? (
           <div className="text-center py-8">
             <BarChart3 className="w-10 h-10 text-slate-700 mx-auto mb-2" />
             <p className="text-slate-600 text-sm">No campaigns running yet.</p>
@@ -407,6 +475,19 @@ export default function AnalyticsPage() {
 }
 
 /* ---------- Sub-components ---------- */
+
+/** Shown in place of a section's figures when its request failed — never confused
+ *  with the "nothing recorded yet" empty state. */
+function SectionError({ what, detail, onRetry }: { what: string; detail?: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="text-center py-8">
+      <AlertTriangle className="w-10 h-10 text-red-600 mx-auto mb-2" />
+      <p className="text-slate-700 text-sm">Could not load {what}.</p>
+      {detail && <p className="text-slate-600 text-xs mt-1">{detail}</p>}
+      <button onClick={onRetry} className="text-xs font-medium text-red-800 underline mt-3">Retry</button>
+    </div>
+  );
+}
 
 function KpiCard({
   icon,

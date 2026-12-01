@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   ArrowLeft, MessageCircle, User, Calendar, Loader2,
-  ChevronRight, Clock, CheckCircle2, Phone,
+  ChevronRight, Clock, CheckCircle2, Phone, AlertTriangle,
 } from "lucide-react";
 import { getConversations, getConversation } from "@/lib/api";
 import DeliveryProblems from "@/components/whatsapp/DeliveryProblems";
@@ -39,20 +39,33 @@ interface ConversationDetail {
   created_at: string;
 }
 
+/** A human-readable reason a request failed, for the error banner. */
+function errorMessage(e: unknown): string {
+  return e instanceof Error && e.message ? e.message : "The request failed.";
+}
+
 export default function ConversationsPage() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selected, setSelected] = useState<ConversationDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [chatLoading, setChatLoading] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<{ id: string; message: string } | null>(null);
 
   useEffect(() => {
     loadConversations();
   }, []);
 
   async function loadConversations() {
+    setLoading(true);
+    setListError(null);
     try {
       const data = await getConversations();
       setConversations(data.conversations || []);
+    } catch (e) {
+      // An empty list must never stand in for a failed load.
+      setConversations([]);
+      setListError(errorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -60,9 +73,13 @@ export default function ConversationsPage() {
 
   async function openChat(id: string) {
     setChatLoading(true);
+    setChatError(null);
     try {
       const data = await getConversation(id);
       setSelected(data);
+    } catch (e) {
+      setSelected(null);
+      setChatError({ id, message: errorMessage(e) });
     } finally {
       setChatLoading(false);
     }
@@ -80,8 +97,18 @@ export default function ConversationsPage() {
     <div className="space-y-6">
       <div className="flex items-center gap-3">
         <h1 className="text-lg font-bold text-slate-900">WhatsApp Conversations</h1>
-        <span className="text-sm text-slate-600 ml-2">{conversations.length} total</span>
+        {!loading && !listError && (
+          <span className="text-sm text-slate-600 ml-2">{conversations.length} total</span>
+        )}
       </div>
+
+      {listError && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">Could not load conversations. {listError}</span>
+          <button onClick={loadConversations} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
 
       <DeliveryProblems />
 
@@ -91,6 +118,15 @@ export default function ConversationsPage() {
           {loading ? (
             <div className="flex justify-center py-12">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
+            </div>
+          ) : listError ? (
+            <div role="alert" className="p-8 text-center">
+              <AlertTriangle className="w-10 h-10 text-red-600 mx-auto mb-2" />
+              <p className="text-slate-700 text-sm">Could not load conversations.</p>
+              <p className="text-slate-600 text-xs mt-1">
+                This is a loading problem, not an empty inbox.
+              </p>
+              <button onClick={loadConversations} className="text-xs font-medium text-red-800 underline mt-3">Retry</button>
             </div>
           ) : conversations.length === 0 ? (
             <div className="p-8 text-center">
@@ -138,6 +174,15 @@ export default function ConversationsPage() {
           {chatLoading ? (
             <div className="flex-1 flex items-center justify-center">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
+            </div>
+          ) : chatError ? (
+            <div role="alert" className="flex-1 flex items-center justify-center">
+              <div className="text-center">
+                <AlertTriangle className="w-12 h-12 mx-auto mb-2 text-red-600" />
+                <p className="text-slate-700 text-sm">Could not load this conversation.</p>
+                <p className="text-slate-600 text-xs mt-1">{chatError.message}</p>
+                <button onClick={() => openChat(chatError.id)} className="text-xs font-medium text-red-800 underline mt-3">Retry</button>
+              </div>
             </div>
           ) : !selected ? (
             <div className="flex-1 flex items-center justify-center text-slate-600">

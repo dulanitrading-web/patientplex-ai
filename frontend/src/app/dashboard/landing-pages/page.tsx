@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   ArrowLeft, Globe, ExternalLink, Copy, CheckCircle2,
-  Loader2, Smartphone, FileText,
+  Loader2, Smartphone, FileText, AlertTriangle,
 } from "lucide-react";
 import { generateLandingPage, getLandingPages } from "@/lib/api";
 
@@ -14,19 +14,32 @@ interface LandingPage {
   title: string;
 }
 
+/** A human-readable reason a request failed, for the error banner. */
+function errorMessage(e: unknown): string {
+  return e instanceof Error && e.message ? e.message : "The request failed.";
+}
+
 export default function LandingPagesPage() {
   const [pages, setPages] = useState<LandingPage[]>([]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [generateError, setGenerateError] = useState<string | null>(null);
 
   useEffect(() => { load(); }, []);
 
   async function load() {
+    setLoading(true);
+    setLoadError(null);
     try {
       const data = await getLandingPages();
       setPages(data.pages || []);
+    } catch (e) {
+      // An empty list must never stand in for a failed load.
+      setPages([]);
+      setLoadError(errorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -34,10 +47,13 @@ export default function LandingPagesPage() {
 
   async function handleGenerate() {
     setGenerating(true);
+    setGenerateError(null);
     try {
       const result = await generateLandingPage();
       setPreviewUrl(result.preview_url);
       await load();
+    } catch (e) {
+      setGenerateError(errorMessage(e));
     } finally {
       setGenerating(false);
     }
@@ -64,9 +80,25 @@ export default function LandingPagesPage() {
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition-colors disabled:opacity-50 shadow-sm shadow-emerald-500/20"
         >
           {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-          {pages.length > 0 ? "Regenerate" : "Generate Pages"}
+          {pages.length > 0 || loadError ? "Regenerate" : "Generate Pages"}
         </button>
       </div>
+
+      {loadError && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">Could not load your landing pages. {loadError}</span>
+          <button onClick={load} className="text-xs font-medium underline">Retry</button>
+        </div>
+      )}
+
+      {generateError && (
+        <div role="alert" className="flex items-center gap-3 p-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+          <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span className="flex-1">Could not generate your landing pages. {generateError}</span>
+          <button onClick={handleGenerate} disabled={generating} className="text-xs font-medium underline disabled:opacity-50">Retry</button>
+        </div>
+      )}
 
       {/* Info Card */}
       <div className="rounded-xl p-5 border border-emerald-200 bg-emerald-500/[0.06]">
@@ -85,6 +117,20 @@ export default function LandingPagesPage() {
       {loading ? (
         <div className="flex justify-center py-12">
           <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
+        </div>
+      ) : loadError ? (
+        <div role="alert" className="bg-white rounded-xl p-8 border border-slate-200 text-center">
+          <AlertTriangle className="w-12 h-12 text-red-600 mx-auto mb-3" />
+          <h2 className="text-lg font-semibold text-slate-700 mb-1">Could not load your pages</h2>
+          <p className="text-slate-600 text-sm mb-4">
+            This is a loading problem, not an empty account — your pages may still exist.
+          </p>
+          <button
+            onClick={load}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-sm transition-colors disabled:opacity-50 shadow-sm shadow-emerald-500/20"
+          >
+            Retry
+          </button>
         </div>
       ) : pages.length === 0 ? (
         <div className="bg-white rounded-xl p-8 border border-slate-200 text-center">

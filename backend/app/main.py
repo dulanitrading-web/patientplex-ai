@@ -47,11 +47,33 @@ logger = logging.getLogger(__name__)
 _testing = os.environ.get("TESTING", "").lower() == "true"
 
 
+# Number of trusted reverse proxies in front of this app. On Render there is
+# exactly one (its edge/router), which appends the socket peer address it saw
+# to X-Forwarded-For. Override with TRUSTED_PROXY_COUNT if the deployment
+# topology changes (e.g. an extra CDN or load balancer is added).
+try:
+    TRUSTED_PROXY_COUNT = max(1, int(os.getenv("TRUSTED_PROXY_COUNT", "1")))
+except ValueError:
+    TRUSTED_PROXY_COUNT = 1
+
+
 def _get_real_client_ip(request: Request) -> str:
-    """Extract the real client IP from X-Forwarded-For (behind Render proxy)."""
+    """Extract the real client IP from X-Forwarded-For (behind Render proxy).
+
+    X-Forwarded-For is a list of hops: anything the client sent arrives
+    *leftmost*, so the leftmost element is entirely attacker-controlled —
+    using it lets any caller spoof or rotate an IP and bypass every rate
+    limit. Only the hops appended by our own trusted proxies can be
+    believed, so we count TRUSTED_PROXY_COUNT elements in from the right
+    (the rightmost element is the hop our outermost trusted proxy observed).
+    Fall back to the socket peer address when the header is missing or has
+    fewer hops than expected.
+    """
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if len(hops) >= TRUSTED_PROXY_COUNT:
+            return hops[-TRUSTED_PROXY_COUNT]
     return get_remote_address(request)
 
 

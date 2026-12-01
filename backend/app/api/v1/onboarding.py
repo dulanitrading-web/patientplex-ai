@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
 from app.api.v1.integrations import _create_oauth_state, _verify_oauth_state
+from app.core.config import settings
 from app.db.session import get_db
 from app.models.doctor import Doctor
 from app.schemas.doctor import (
@@ -199,7 +200,10 @@ async def google_calendar_callback(
         )
 
     # Redirect back to the frontend (settings if onboarding done, otherwise onboarding)
-    return RedirectResponse(url="https://patientplex-ai.vercel.app/dashboard/settings?calendar=connected")
+    frontend_base = settings.FRONTEND_BASE_URL.rstrip("/")
+    return RedirectResponse(
+        url=f"{frontend_base}/dashboard/settings?calendar=connected"
+    )
 
 
 # ---------------------------------------------------------------------------

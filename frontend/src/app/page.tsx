@@ -121,9 +121,9 @@ function Reveal({ children, delay = 0, className = "" }: { children: ReactNode; 
 
 /* ─── Data ─── */
 const STATS = [
-  { value: 24, suffix: "/7", label: "AI receptionist uptime", icon: Clock },
-  { value: 2, suffix: "min", label: "Avg WhatsApp response", icon: MessageCircle },
-  { value: 65, suffix: "%", label: "Lower cost vs agencies*", icon: Target },
+  { value: 24, suffix: "/7", label: "AI receptionist availability", icon: Clock },
+  { value: 2, suffix: "min", label: "Target WhatsApp response time", icon: MessageCircle },
+  { value: 7, suffix: "", label: "Channels managed in one place", icon: Target },
   { value: 15, suffix: "+", label: "Specialties supported", icon: TrendingUp },
 ];
 
@@ -134,19 +134,19 @@ const TESTIMONIALS = [
 
 const PRICING_DATA = {
   monthly: [
-    { name: "Starter", price: "9,999", period: "/mo", desc: "For solo clinics with 1 location", agencyPrice: "25,000", perPatient: "~₹200/patient", annualSave: "", valueTag: "", features: ["Google Ads — fully AI-managed", "WhatsApp AI receptionist (1,000 conversations)", "AI phone receptionist (24/7)", "5 auto-generated landing pages", "Google My Business management", "Website SEO audit + keyword tracking", "Smart appointment booking", "Conversion analytics dashboard", "Email + chat support"], cta: "Start free trial", highlight: false },
-    { name: "Growth", price: "24,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "75,000", perPatient: "~₹125/patient", annualSave: "", valueTag: "Best value — 2.5x more features vs Starter", features: ["3 ad platforms: Google + Meta + ChatGPT", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "78% of clinics choose this" },
-    { name: "Enterprise", price: "49,999", period: "/mo", desc: "For multi-location clinics and hospital chains", agencyPrice: "2,00,000", perPatient: "~₹85/patient", annualSave: "", valueTag: "", features: ["Everything in Growth", "All 6 ad platforms + Instagram Reels", "Up to 10 locations managed", "Advanced SEO — competitor reports + content calendar", "Custom AI training on your clinic data", "Dedicated account manager", "API access for EHR/EMR integration", "DPDP-compliant audit logs", "White-label reporting", "Quarterly strategy reviews"], cta: "Contact sales", highlight: false },
+    { name: "Starter", price: "9,999", period: "/mo", desc: "For solo clinics with 1 location", agencyPrice: "", perPatient: "", annualSave: "", valueTag: "", features: ["Google Ads — fully AI-managed", "WhatsApp AI receptionist (1,000 conversations)", "AI phone receptionist (24/7)", "5 auto-generated landing pages", "Google My Business management", "Website SEO audit + keyword tracking", "Smart appointment booking", "Conversion analytics dashboard", "Email + chat support"], cta: "Start free trial", highlight: false },
+    { name: "Growth", price: "24,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "", perPatient: "", annualSave: "", valueTag: "Best value — everything in Starter, plus more", features: ["3 ad platforms: Google + Meta + ChatGPT", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "Best for growing clinics" },
+    { name: "Enterprise", price: "49,999", period: "/mo", desc: "For multi-location clinics and hospital chains", agencyPrice: "", perPatient: "", annualSave: "", valueTag: "", features: ["Everything in Growth", "All 6 ad platforms + Instagram Reels", "Up to 10 locations managed", "Advanced SEO — competitor reports + content calendar", "Custom AI training on your clinic data", "Dedicated account manager", "API access for EHR/EMR integration", "DPDP-compliant audit logs", "White-label reporting", "Quarterly strategy reviews"], cta: "Contact sales", highlight: false },
   ],
   annual: [
-    { name: "Starter", price: "7,999", period: "/mo", desc: "For solo clinics with 1 location", agencyPrice: "25,000", perPatient: "~₹160/patient", annualSave: "Save ₹24,000/yr", features: ["Google Ads — fully AI-managed", "WhatsApp AI receptionist (1,000 conversations)", "AI phone receptionist (24/7)", "5 auto-generated landing pages", "Google My Business management", "Website SEO audit + keyword tracking", "Smart appointment booking", "Conversion analytics dashboard", "Email + chat support"], cta: "Start free trial", highlight: false },
-    { name: "Growth", price: "19,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "75,000", perPatient: "~₹100/patient", annualSave: "Save ₹60,000/yr", valueTag: "Best value — 2.5x more features vs Starter", features: ["3 ad platforms: Google + Meta + ChatGPT", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "78% of clinics choose this" },
-    { name: "Enterprise", price: "39,999", period: "/mo", desc: "For multi-location clinics and hospital chains", agencyPrice: "2,00,000", perPatient: "~₹70/patient", annualSave: "Save ₹1,20,000/yr", features: ["Everything in Growth", "All 6 ad platforms + Instagram Reels", "Up to 10 locations managed", "Advanced SEO — competitor reports + content calendar", "Custom AI training on your clinic data", "Dedicated account manager", "API access for EHR/EMR integration", "DPDP-compliant audit logs", "White-label reporting", "Quarterly strategy reviews"], cta: "Contact sales", highlight: false },
+    { name: "Starter", price: "7,999", period: "/mo", desc: "For solo clinics with 1 location", agencyPrice: "", perPatient: "", annualSave: "Save ₹24,000/yr", features: ["Google Ads — fully AI-managed", "WhatsApp AI receptionist (1,000 conversations)", "AI phone receptionist (24/7)", "5 auto-generated landing pages", "Google My Business management", "Website SEO audit + keyword tracking", "Smart appointment booking", "Conversion analytics dashboard", "Email + chat support"], cta: "Start free trial", highlight: false },
+    { name: "Growth", price: "19,999", period: "/mo", desc: "For clinics scaling to 50+ new patients/month", agencyPrice: "", perPatient: "", annualSave: "Save ₹60,000/yr", valueTag: "Best value — everything in Starter, plus more", features: ["3 ad platforms: Google + Meta + ChatGPT", "WhatsApp AI receptionist (unlimited)", "AI phone receptionist (unlimited)", "Unlimited landing pages", "Google My Business + review automation", "Full SEO suite — audit, keywords, schema, AI blogs", "GA4 analytics with full-funnel attribution", "ML-powered bid optimization", "No-show prediction & auto-reminders", "Priority WhatsApp support", "Google Calendar sync"], cta: "Start free trial", highlight: true, badge: "Best for growing clinics" },
+    { name: "Enterprise", price: "39,999", period: "/mo", desc: "For multi-location clinics and hospital chains", agencyPrice: "", perPatient: "", annualSave: "Save ₹1,20,000/yr", features: ["Everything in Growth", "All 6 ad platforms + Instagram Reels", "Up to 10 locations managed", "Advanced SEO — competitor reports + content calendar", "Custom AI training on your clinic data", "Dedicated account manager", "API access for EHR/EMR integration", "DPDP-compliant audit logs", "White-label reporting", "Quarterly strategy reviews"], cta: "Contact sales", highlight: false },
   ],
 };
 
 const FAQS = [
-  { q: "How quickly will I see new patients?", a: "Most clinics see their first AI-booked appointment within 48 hours of going live. Campaigns take 3–5 days to optimize fully, and you will typically see consistent patient flow by week two." },
+  { q: "How quickly will I see new patients?", a: "Your campaigns and AI receptionist can go live within 48 hours of setup, and campaigns keep optimizing over the first days. How quickly enquiries turn into booked patients depends on your specialty, city and budget — we would rather set that expectation honestly than promise a number." },
   { q: "Do I need to manage the ads myself?", a: "No. PatientPlex creates, launches, and optimizes your Google, Meta, and ChatGPT ad campaigns automatically. You set your budget and target treatments — the AI handles everything else." },
   { q: "What happens when a patient messages on WhatsApp?", a: "Our AI receptionist responds instantly in the patient’s language. It answers treatment questions using your clinic’s actual information, checks your calendar availability, and books the appointment — all without you lifting a finger." },
   { q: "Is my patient data secure?", a: "Yes. All data is encrypted at rest and in transit. We use Fernet symmetric encryption for OAuth tokens, HMAC-SHA256 for webhook verification, and maintain full audit logs. We are built for healthcare compliance from day one." },
@@ -181,10 +181,13 @@ function ROICalculator() {
   const [locations, setLocations] = useState(1);
 
   const agencyCostPerBooking = costPerPatient;
-  const pplexCostPerBooking = Math.round(costPerPatient * 0.35); // projected based on ICG India benchmarks
+  // Illustrative assumption only: the calculator models a cost per booking at one third of the
+  // figure the user enters. It is a worked example, not a measured or promised result.
+  const pplexCostPerBooking = Math.round(costPerPatient * 0.35);
   const pplexBookings = Math.round((adSpend / Math.max(pplexCostPerBooking, 50)) * locations);
   const agencyPatients = Math.round((adSpend / costPerPatient) * locations);
   const pplexCost = adSpend + (locations === 1 ? 14999 : 24999 * locations);
+  // Illustrative assumption only: a ₹50,000 per location monthly agency retainer.
   const agencyCost = adSpend + (50000 * locations);
   const monthlySavings = agencyCost - pplexCost;
   const annualSavings = monthlySavings * 12;
@@ -235,20 +238,20 @@ function ROICalculator() {
           <p className="text-sm text-slate-500">patients/month at {"₹"}{costPerPatient} each</p>
         </div>
         <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-sm">
-          <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Monthly Savings</p>
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-2">Monthly difference</p>
           <p className="text-3xl font-black text-emerald-600 tabular-nums">{"₹"}{Math.max(0, monthlySavings).toLocaleString("en-IN")}</p>
-          <p className="text-sm text-slate-500">saved every month</p>
+          <p className="text-sm text-slate-500">illustrative monthly difference</p>
         </div>
         <div className="p-6 bg-gradient-to-br from-emerald-500 to-teal-500 rounded-2xl text-white shadow-lg">
-          <p className="text-xs font-bold uppercase tracking-widest mb-2 opacity-80">Annual Savings</p>
+          <p className="text-xs font-bold uppercase tracking-widest mb-2 opacity-80">Annual difference</p>
           <p className="text-3xl font-black tabular-nums">{"₹"}{Math.max(0, annualSavings).toLocaleString("en-IN")}</p>
-          <p className="text-sm opacity-80">saved per year</p>
+          <p className="text-sm opacity-80">illustrative annual difference</p>
         </div>
       </div>
-      <p className="text-[10px] text-slate-400 mt-4 text-center">* Projections based on ICG India healthcare marketing benchmarks 2026. Actual results vary by specialty, city and budget.</p>
+      <p className="text-[10px] text-slate-400 mt-4 text-center">Illustrative example only, not a projection or a promise of results. It assumes a cost per booking of one third of the figure you enter and a ₹50,000 per location monthly agency retainer, both chosen to show how the maths works. Your own numbers will differ by specialty, city and budget.</p>
       <div className="mt-8 text-center">
         <Link href="/signup" className="inline-flex items-center gap-2 px-8 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-sm transition-all hover:scale-[1.03] shadow-lg shadow-emerald-500/20">
-          Start saving today <ArrowRight className="w-4 h-4" />
+          Start your free trial <ArrowRight className="w-4 h-4" />
         </Link>
       </div>
     </div>
@@ -375,7 +378,7 @@ export default function LandingPage() {
                 <span className="flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> No credit card</span>
                 <span className="flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> 14-day free trial</span>
                 <span className="flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Cancel anytime</span>
-                <span className="flex items-center gap-1 text-amber-600 font-semibold"><Clock className="w-3.5 h-3.5" /> Only 7 pilot spots left this month</span>
+                <span className="flex items-center gap-1 text-amber-600 font-semibold"><Clock className="w-3.5 h-3.5" /> Limited pilot spots this month</span>
               </motion.p>
 
               {/* Platform icons */}
@@ -479,7 +482,7 @@ export default function LandingPage() {
                     <div className="space-y-3">
                       <div className="flex items-center justify-between mb-2">
                         <p className="text-sm font-bold text-slate-900">Recent Bookings</p>
-                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Live</span>
+                        <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">Illustrative example</span>
                       </div>
                       {[{n:"Ravi M.",t:"Teeth cleaning",time:"Just now",amt:"₹1,500",s:"Confirmed"},{n:"Sunita P.",t:"Root canal",time:"2m ago",amt:"₹4,500",s:"Confirmed"},{n:"Deepak S.",t:"Dental implant consult",time:"5m ago",amt:"₹500",s:"Pending"},{n:"Meera K.",t:"Teeth whitening",time:"8m ago",amt:"₹2,500",s:"Confirmed"}].map((b,j) => (
                         <div key={j} className="flex items-center justify-between text-xs bg-slate-50 rounded-xl p-3 border border-slate-100">
@@ -498,7 +501,8 @@ export default function LandingPage() {
                     </div>
                   </div>
                   {/* Action buttons */}
-                  <div className="flex items-center justify-end gap-2 mt-4 pt-4 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2 mt-4 pt-4 border-t border-slate-100">
+                    <span className="text-[10px] text-slate-400">Illustrative example &mdash; sample data, not a live account</span>
                     <button className="text-xs font-medium text-slate-500 px-3 py-1.5 rounded-lg hover:bg-slate-50 transition-colors">Edit first</button>
                     <button className="text-xs font-semibold text-white bg-emerald-500 px-4 py-1.5 rounded-lg hover:bg-emerald-600 transition-colors">Launch campaign</button>
                   </div>
@@ -615,14 +619,14 @@ export default function LandingPage() {
               Every missed enquiry is a potential patient lost to a competitor
             </h2>
             <p className="text-center text-slate-500 mb-12 max-w-2xl mx-auto">
-              That{"'"}s the estimated lifetime value of a dental patient in India, based on industry data.
+              Enquiries arrive at all hours, and the clinic that answers first is usually the one that gets the patient.
             </p>
           </Reveal>
           <div className="grid md:grid-cols-3 gap-6 mb-8">
             {[
-              { value: "₹2.4L/month", desc: "Potential revenue lost from missed after-hours enquiries*", icon: TrendingDown, color: "text-red-500 bg-red-50" },
-              { value: "73%", desc: "Of patients book with the first clinic that responds", icon: Clock, color: "text-amber-500 bg-amber-50" },
-              { value: "4.2x", desc: "More bookings when you respond within 5 minutes", icon: Zap, color: "text-emerald-500 bg-emerald-50" },
+              { value: "After hours", desc: "Enquiries that land when your front desk is closed go unanswered", icon: TrendingDown, color: "text-red-500 bg-red-50" },
+              { value: "First reply", desc: "Patients tend to book with whichever clinic answers them first", icon: Clock, color: "text-amber-500 bg-amber-50" },
+              { value: "Minutes", desc: "Reply speed shapes whether an enquiry turns into a booking", icon: Zap, color: "text-emerald-500 bg-emerald-50" },
             ].map((s, i) => (
               <Reveal key={i} delay={i * 0.1}>
                 <div className="text-center p-8 bg-slate-50 rounded-2xl border border-slate-200 hover:shadow-md transition-shadow">
@@ -770,7 +774,7 @@ export default function LandingPage() {
                 <div className="w-3 h-3 rounded-full bg-amber-500/80" />
                 <div className="w-3 h-3 rounded-full bg-emerald-500/80" />
                 <div className="flex-1 text-center">
-                  <span className="text-xs text-slate-500 font-medium">PatientPlex Dashboard — Live Demo</span>
+                  <span className="text-xs text-slate-500 font-medium">PatientPlex Dashboard — Illustrative example</span>
                 </div>
               </div>
               {/* Screen titles */}
@@ -796,7 +800,7 @@ export default function LandingPage() {
                   )}
                   {demoScreen === 1 && (
                     <motion.div key="s1" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-10}} transition={{duration:0.3}}>
-                      <p className="text-blue-400 text-xs font-bold uppercase tracking-widest mb-4">Google Ads — Live Campaign Metrics</p>
+                      <p className="text-blue-400 text-xs font-bold uppercase tracking-widest mb-4">Google Ads — Illustrative campaign view</p>
                       <div className="grid grid-cols-4 gap-3 mb-5">
                         {[["Daily Budget","₹800","bg-blue-900/20 border-blue-800/30"],["Avg CPC","₹5.20","bg-cyan-900/20 border-cyan-800/30"],["CTR","4.8%","bg-teal-900/20 border-teal-800/30"],["Bookings","24","bg-emerald-900/20 border-emerald-800/30"]].map(([l,v,c],j)=>(
                           <div key={j} className={`rounded-xl p-3 border ${c}`}><p className="text-[10px] text-slate-400 mb-1">{l}</p><p className="text-lg font-black text-white">{v}</p></div>
@@ -812,7 +816,7 @@ export default function LandingPage() {
                           </div>
                         ))}
                       </div>
-                      <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><TrendingUp className="w-3 h-3 text-emerald-400" /> ROAS: 3.8x &bull; Cost per booking: ₹68 avg</div>
+                      <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><TrendingUp className="w-3 h-3 text-emerald-400" /> Illustrative example &bull; Sample figures, not client data</div>
                     </motion.div>
                   )}
                   {demoScreen === 2 && (
@@ -827,7 +831,7 @@ export default function LandingPage() {
                           </div>
                         ))}
                       </div>
-                      <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><CheckCircle2 className="w-3 h-3 text-emerald-400" /> Auto-reminders sent 2hrs before &bull; No-show rate: reduced</div>
+                      <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><CheckCircle2 className="w-3 h-3 text-emerald-400" /> Illustrative example &bull; Auto-reminders sent 2hrs before the appointment</div>
                     </motion.div>
                   )}
                   {demoScreen === 3 && (
@@ -851,6 +855,7 @@ export default function LandingPage() {
                           <div key={j} className="bg-slate-800/40 rounded-xl p-3 border border-slate-700/20 text-center"><p className="text-[10px] text-slate-400 mb-1">{l}</p><p className={`text-sm font-bold ${c}`}>{v}</p></div>
                         ))}
                       </div>
+                      <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><Phone className="w-3 h-3" /> Illustrative example &bull; Sample call, not a recording</div>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -865,7 +870,7 @@ export default function LandingPage() {
             <div className="flex flex-wrap items-center justify-center gap-6 mt-6 text-sm text-slate-500">
               <span className="flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> AI WhatsApp & Phone receptionist</span>
               <span className="flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Watch ads get created automatically</span>
-              <span className="flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Real clinic dashboard walkthrough</span>
+              <span className="flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Illustrative dashboard walkthrough</span>
             </div>
           </Reveal>
         </div>
@@ -933,7 +938,7 @@ export default function LandingPage() {
           <div className="grid md:grid-cols-3 gap-6">
             {[
               { clinic: "Bhardwaj Dental Clinic", headline: "AI-managed Google Ads + WhatsApp — our first pilot client", metrics: [["Platform", "Google Ads + WhatsApp"], ["AI Receptionist", "24/7 active"], ["Status", "Active pilot"]], color: "from-emerald-500 to-teal-500", isReal: true },
-              { clinic: "Target: Dermatology clinics", headline: "Projected: Lower acquisition costs with AI-managed campaigns", metrics: [["Target CPL", "Below agency rates"], ["Channels", "Google + Meta + WhatsApp"], ["Goal", "3–5x ROAS"]], color: "from-cyan-500 to-blue-500" },
+              { clinic: "Target: Dermatology clinics", headline: "Projected: Lower acquisition costs with AI-managed campaigns", metrics: [["Target CPL", "Below agency rates"], ["Channels", "Google + Meta + WhatsApp"], ["Goal", "Improve ROAS vs current spend"]], color: "from-cyan-500 to-blue-500" },
               { clinic: "Demo: Multi-specialty, Bengaluru", headline: "Projected: Unified patient acquisition across specialties", metrics: [["Specialties covered", "5+"], ["Target response time", "<2 min"], ["Booking automation", "WhatsApp AI"]], color: "from-violet-500 to-purple-500" },
             ].map((cs, i) => (
               <Reveal key={i} delay={i * 0.1}>
@@ -988,8 +993,8 @@ export default function LandingPage() {
       <section className="py-24 px-6 bg-white">
         <div className="max-w-5xl mx-auto">
           <Reveal>
-            <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight text-center mb-4">See how much you save vs an agency</h2>
-            <p className="text-center text-lg text-slate-500 mb-16 max-w-2xl mx-auto">See how much you could save by switching from agencies to PatientPlex.</p>
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight text-center mb-4">Compare a flat fee with an agency retainer</h2>
+            <p className="text-center text-lg text-slate-500 mb-16 max-w-2xl mx-auto">An illustrative calculator: enter your own numbers and see how the maths works. The assumptions are stated below it.</p>
           </Reveal>
           <ROICalculator />
         </div>
@@ -1010,7 +1015,7 @@ export default function LandingPage() {
                   <h3 className="text-xl font-black text-slate-900">Before PatientPlex</h3>
                 </div>
                 <ul className="space-y-4">
-                  {["Missed calls & WhatsApp messages after hours", "₹500–1,500+ cost per patient booking with agencies", "No idea which ads actually bring patients", "High patient no-show rate", "Manual everything — calls, reminders, follow-ups, booking"].map((item, i) => (
+                  {["Missed calls & WhatsApp messages after hours", "An agency retainer on top of your ad spend", "No idea which ads actually bring patients", "No-shows you find out about on the day", "Manual everything — calls, reminders, follow-ups, booking"].map((item, i) => (
                     <li key={i} className="flex items-start gap-3 text-sm text-slate-700">
                       <span className="w-2 h-2 rounded-full bg-red-400 mt-1.5 shrink-0" />
                       {item}
@@ -1026,7 +1031,7 @@ export default function LandingPage() {
                   <h3 className="text-xl font-black text-slate-900">After PatientPlex</h3>
                 </div>
                 <ul className="space-y-4">
-                  {["24/7 AI WhatsApp & Phone receptionist", "Significantly lower cost per lead vs agencies (ICG data: 40-65% savings)", "Full-funnel attribution — track every rupee to a patient", "Reduced no-shows with automated WhatsApp reminders", "Everything automated — ads, booking, reminders, follow-ups"].map((item, i) => (
+                  {["24/7 AI WhatsApp & Phone receptionist", "A flat monthly fee instead of an agency retainer", "Full-funnel attribution — track every rupee to a patient", "Fewer no-shows with automated WhatsApp reminders", "Everything automated — ads, booking, reminders, follow-ups"].map((item, i) => (
                     <li key={i} className="flex items-start gap-3 text-sm text-slate-700">
                       <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
                       {item}
@@ -1060,14 +1065,14 @@ export default function LandingPage() {
                   </thead>
                   <tbody>
                     {[
-                      ["Monthly cost", "₹9,999–49,999", "₹30,000–2,00,000+", "Free but time-costly"],
-                      ["Setup time", "Under 48 hours", "2–4 weeks", "Weeks of learning"],
+                      ["Monthly cost", "₹9,999–49,999", "Retainer + your ad spend", "Free but time-costly"],
+                      ["Setup time", "Under 48 hours", "Typically weeks", "Weeks of learning"],
                       ["AI receptionist", true, false, false],
                       ["Ad optimization", "Auto", "Manual", "Manual"],
                       ["WhatsApp booking", true, false, false],
                       ["Full transparency", true, "Limited reports", "Full but complex"],
                       ["No-show reduction", "Auto reminders", false, "Manual"],
-                      ["Contract lock-in", "No lock-in ✓", "6–12 months", "None"],
+                      ["Contract lock-in", "No lock-in ✓", "Often a fixed term", "None"],
                     ].map((row, i) => (
                       <tr key={i} className="border-b border-slate-100 last:border-0">
                         <td className="py-3.5 px-5 text-slate-700 font-medium">{row[0] as string}</td>
@@ -1094,7 +1099,7 @@ export default function LandingPage() {
       <section className="py-24 px-6 bg-white">
         <div className="max-w-5xl mx-auto">
           <Reveal>
-            <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight text-center mb-4">Go live in 48 hours. Not 10 weeks.</h2>
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight text-center mb-4">Go live in 48 hours, not in weeks.</h2>
             <p className="text-center text-lg text-slate-500 mb-16">No agencies, no contracts, no technical setup.</p>
           </Reveal>
           <div className="grid md:grid-cols-3 gap-8 relative">
@@ -1190,7 +1195,7 @@ export default function LandingPage() {
                     ))}
                   </div>
                 )},
-              { title: "Autonomous\npatient booking", gradient: "from-violet-400 to-purple-400", bullets: ["Google Calendar sync", "WhatsApp reminders", "60% fewer no-shows", "Smart rescheduling"], icon: Calendar,
+              { title: "Autonomous\npatient booking", gradient: "from-violet-400 to-purple-400", bullets: ["Google Calendar sync", "WhatsApp reminders", "Fewer no-shows with auto reminders", "Smart rescheduling"], icon: Calendar,
                 mockup: (
                   <div className="bg-slate-50 rounded-xl p-4 border border-slate-100 mt-6 space-y-2">
                     {MOCK_QUEUE.map((p,j) => (
@@ -1237,6 +1242,7 @@ export default function LandingPage() {
                       {feat.bullets.map((b,j) => <li key={j} className="flex items-center gap-2.5 text-sm text-slate-600"><span className="w-1.5 h-1.5 rounded-full bg-slate-800 shrink-0" />{b}</li>)}
                     </ul>
                     {feat.mockup}
+                    <p className="text-[10px] text-slate-400 mt-2">Illustrative example</p>
                     <a href="#" className="inline-flex items-center gap-1 text-sm font-semibold text-emerald-600 mt-5 hover:text-emerald-700 transition-colors group">
                       Learn more <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
                     </a>
@@ -1248,7 +1254,7 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ═══ LIVE RESULTS + CTA ═══ */}
+      {/* ═══ PERFORMANCE TARGETS + CTA ═══ */}
       <section className="py-16 sm:py-24 px-4 sm:px-6">
         <div className="max-w-7xl mx-auto">
           <div className="grid lg:grid-cols-2 gap-0 rounded-3xl overflow-hidden border border-slate-200 shadow-2xl shadow-emerald-500/5">
@@ -1260,9 +1266,9 @@ export default function LandingPage() {
                   <p className="text-2xl sm:text-3xl md:text-4xl font-black mb-10">Built to deliver</p>
                   <div className="space-y-8">
                     {[
-                      { category: "PAID ADS", items: [["Target ROAS", "4x+"], ["Revenue potential", "Scales with budget"]] },
-                      { category: "WHATSAPP AI", items: [["Response time", "<5 min"], ["Target response rate", "90%+"]] },
-                      { category: "BOOKINGS", items: [["Target vs agency", "Up to 75% lower CPL"], ["No-show reduction", "Auto WhatsApp reminders"]] },
+                      { category: "PAID ADS", items: [["Campaign goal", "Maximize ROAS"], ["Revenue potential", "Scales with budget"]] },
+                      { category: "WHATSAPP AI", items: [["Response time", "Minutes, not hours"], ["Enquiries answered", "Every one, 24/7"]] },
+                      { category: "BOOKINGS", items: [["Pricing model", "Flat fee, no % of spend"], ["No-show reduction", "Auto WhatsApp reminders"]] },
                     ].map((g, i) => (
                       <div key={i}>
                         <p className="text-xs font-bold uppercase tracking-widest opacity-60 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-white mr-1.5 align-middle opacity-80" />{g.category}</p>
@@ -1272,7 +1278,7 @@ export default function LandingPage() {
                       </div>
                     ))}
                   </div>
-                  <p className="mt-8 text-[10px] opacity-50">*Targets based on industry benchmarks. Actual results will vary by clinic, location, and specialty. We publish verified metrics only after 90+ days of campaign data.</p>
+                  <p className="mt-8 text-[10px] opacity-50">These are the outcomes the platform is built for, not guaranteed results, and they vary by clinic, location and specialty. We publish verified metrics only after 90+ days of campaign data.</p>
                   <div className="mt-3 flex items-center gap-3">
                     <p className="text-xs opacity-80 font-mono flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-green-300 animate-pulse" /> All systems operational</p>
                   </div>
@@ -1440,8 +1446,8 @@ export default function LandingPage() {
       <section className="py-16 sm:py-24 px-4 sm:px-6 bg-gradient-to-b from-slate-50 to-white">
         <div className="max-w-4xl mx-auto">
           <Reveal>
-            <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight text-center mb-3">₹50K/month to agencies with zero transparency? Those days are over.</h2>
-            <p className="text-center text-slate-500 mb-10">Same results, fraction of the cost, and it works while you sleep.</p>
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight text-center mb-3">Paying an agency retainer with zero transparency? Those days are over.</h2>
+            <p className="text-center text-slate-500 mb-10">One flat fee, a dashboard you can open any time, and automation that works while you sleep.</p>
           </Reveal>
           <Reveal delay={0.1}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -1451,11 +1457,11 @@ export default function LandingPage() {
                 <h3 className="font-bold text-lg text-slate-900 mb-4 flex items-center gap-2"><TrendingDown className="w-5 h-5 text-red-500" /> Marketing Agency</h3>
                 <ul className="space-y-3 text-sm text-slate-600">
                   {[
-                    ["₹25,000–₹2,00,000/month", "retainer fees"],
-                    ["Manual campaign setup", "takes 1-2 weeks"],
+                    ["A monthly retainer", "on top of your ad spend"],
+                    ["Manual campaign setup", "typically takes weeks"],
                     ["Human responds in hours", "during business hours only"],
                     ["Monthly PDF reports", "you review, they adjust next month"],
-                    ["Account manager turnover", "new person every 6 months"],
+                    ["Account manager turnover", "a new contact every few months"],
                     ["No booking integration", "just sends you leads"],
                     ["Fixed ad copy", "rarely updated"],
                   ].map(([bold, sub], i) => (
@@ -1472,11 +1478,11 @@ export default function LandingPage() {
                   {[
                     ["₹9,999–₹49,999/month", "all-inclusive, no hidden fees"],
                     ["AI launches campaigns in minutes", "optimizes 24/7 automatically"],
-                    ["AI responds in 2 seconds", "24/7, in patient's language"],
-                    ["Live dashboard", "real-time metrics, any time"],
-                    ["AI never quits", "consistent performance forever"],
+                    ["AI replies within seconds", "24/7, in patient's language"],
+                    ["Your own dashboard", "your campaign metrics, any time"],
+                    ["AI never quits", "no handovers, no turnover"],
                     ["Direct booking integration", "ad click → booked patient"],
-                    ["AI-generated, NMC-compliant copy", "tested and refreshed weekly"],
+                    ["AI-generated, NMC-compliant copy", "tested and refreshed regularly"],
                   ].map(([bold, sub], i) => (
                     <li key={i} className="flex items-start gap-2"><CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" /><span><strong>{bold}</strong> — {sub}</span></li>
                   ))}

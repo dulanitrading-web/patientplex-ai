@@ -1,5 +1,6 @@
 """Authentication endpoints: signup, login, profile, and password reset."""
 
+import hashlib
 import logging
 import secrets
 import time
@@ -29,6 +30,19 @@ from app.schemas.doctor import (
 logger = logging.getLogger(__name__)
 
 _RESET_TOKEN_TTL = 3600  # 1 hour
+
+
+def _hash_reset_token(token: str) -> str:
+    """Return the sha256 hex digest of a raw reset token.
+
+    Only the digest is persisted in doctors.reset_token: the raw token exists
+    only in the reset email, so a database dump, backup or SQL read primitive
+    cannot be replayed to take over an account with a pending reset. sha256 with
+    no salt or stretching is right here because the token is 48 random bytes
+    from secrets.token_urlsafe — it has no guessable structure to brute-force —
+    and an unsalted digest keeps the lookup a plain indexed equality match.
+    """
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -204,7 +218,12 @@ async def update_profile(
 
 
 @router.post("/forgot-password")
+# Unauthenticated, writes to the DB and sends an email on every call, so it is a
+# mail-bombing / email-quota vector without a cap. Keyed on client IP like
+# signup and login.
+@limiter.limit("5/hour")
 async def forgot_password(
+    request: Request,
     body: ForgotPasswordRequest,
     db: AsyncSession = Depends(get_db),
 ):
@@ -213,10 +232,11 @@ async def forgot_password(
     doctor = result.scalar_one_or_none()
 
     if doctor:
-        # Generate token and store in database (survives deploys and horizontal scaling)
+        # Only the sha256 of the token is stored (survives deploys and horizontal
+        # scaling); the raw token leaves this process only inside the email.
         token = secrets.token_urlsafe(48)
         from datetime import datetime, timezone, timedelta
-        doctor.reset_token = token
+        doctor.reset_token = _hash_reset_token(token)
         doctor.reset_token_expires = datetime.now(timezone.utc) + timedelta(seconds=_RESET_TOKEN_TTL)
         await db.commit()
 
@@ -240,18 +260,30 @@ async def forgot_password(
         except Exception as e:
             logger.error("Failed to send password reset email: %s", e)
 
+        log_audit(
+            action="password_reset_requested",
+            actor_id=str(doctor.id),
+            resource="auth",
+            details={"email": doctor.email},
+        )
+
+    # Same response whether or not the email matched an account (anti-enumeration).
     return {"message": "If an account with that email exists, a reset link has been sent."}
 
 
 @router.post("/reset-password")
+# Caps blind token guessing and repeated password rewrites from one source.
+@limiter.limit("10/hour")
 async def reset_password(
+    request: Request,
     body: ResetPasswordRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using a valid reset token."""
     from datetime import datetime, timezone
+    # The column holds sha256(token), so hash the presented token to look it up.
     result = await db.execute(
-        select(Doctor).where(Doctor.reset_token == body.token)
+        select(Doctor).where(Doctor.reset_token == _hash_reset_token(body.token))
     )
     doctor = result.scalar_one_or_none()
     if not doctor:

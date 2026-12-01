@@ -24,6 +24,22 @@ interface DoctorProfile {
   geo_radius_km: number;
 }
 
+interface LaunchPlatformResult {
+  action?: string;
+  error?: string;
+  reason?: string;
+  next_step?: string;
+  connection_status?: string;
+  name?: string;
+  status?: string;
+  warnings?: string[];
+}
+
+interface LaunchResponse {
+  message?: string;
+  campaigns?: Record<string, LaunchPlatformResult>;
+}
+
 interface PlatformOption {
   id: string;
   name: string;
@@ -62,6 +78,10 @@ const PLATFORMS: PlatformOption[] = [
     best_for: "Instant patient conversations",
   },
 ];
+
+// Actions the backend reports for a platform that really launched. Anything
+// else (notably "not_connected" and "error") is a failure, even on HTTP 200.
+const LAUNCH_SUCCESS_ACTIONS = ["created", "optimized", "rebuilt"];
 
 const SPECIALTY_CPC: Record<string, number> = {
   DENTIST: 35, DERMATOLOGIST: 40, ORTHOPEDIC: 45, OPHTHALMOLOGIST: 30,
@@ -116,6 +136,12 @@ export default function CampaignWizardPage() {
   const [loading, setLoading] = useState(true);
   const [launching, setLaunching] = useState(false);
   const [launched, setLaunched] = useState(false);
+  // Per-platform outcome of the last launch attempt (HTTP 200 does not mean
+  // the ads are running — each platform reports its own action).
+  const [launchedPlatforms, setLaunchedPlatforms] = useState<string[]>([]);
+  const [launchFailures, setLaunchFailures] = useState<
+    { platform: string; message: string; nextStep?: string }[]
+  >([]);
 
   // Wizard state
   const [step, setStep] = useState(1);
@@ -162,12 +188,55 @@ export default function CampaignWizardPage() {
 
   async function handleLaunch() {
     if (!selectedPlatform) return;
+    const requested = [selectedPlatform];
     setLaunching(true);
+    setLaunchFailures([]);
+    setLaunchedPlatforms([]);
     try {
-      await launchCampaigns([selectedPlatform]);
-      setLaunched(true);
-      setTimeout(() => router.push("/dashboard/campaigns"), 2000);
-    } catch {
+      const data: LaunchResponse = await launchCampaigns(requested);
+      const results = data?.campaigns || {};
+
+      const succeeded: string[] = [];
+      const failures: { platform: string; message: string; nextStep?: string }[] = [];
+
+      for (const platform of requested) {
+        const label = PLATFORMS.find((p) => p.id === platform)?.name || platform;
+        const result = results[platform.toLowerCase()];
+        if (result && LAUNCH_SUCCESS_ACTIONS.includes(result.action || "")) {
+          succeeded.push(label);
+          continue;
+        }
+        failures.push({
+          platform: label,
+          message:
+            result?.error ||
+            (result
+              ? `${label} did not launch (${result.action || "unknown result"}).`
+              : `${label} was not launched — the server returned no result for it.`),
+          nextStep: result?.next_step,
+        });
+      }
+
+      setLaunchedPlatforms(succeeded);
+      setLaunchFailures(failures);
+
+      // Only claim success when at least one platform genuinely launched.
+      if (succeeded.length > 0) {
+        setLaunched(true);
+        if (failures.length === 0) {
+          setTimeout(() => router.push("/dashboard/campaigns"), 2000);
+        }
+        return;
+      }
+      setLaunching(false);
+    } catch (err) {
+      const label = PLATFORMS.find((p) => p.id === selectedPlatform)?.name || selectedPlatform;
+      setLaunchFailures([
+        {
+          platform: label,
+          message: err instanceof Error ? err.message : "Launch failed — please try again.",
+        },
+      ]);
       setLaunching(false);
     }
   }
@@ -188,8 +257,34 @@ export default function CampaignWizardPage() {
         <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center mb-4 animate-bounce">
           <Rocket className="w-8 h-8 text-emerald-600" />
         </div>
-        <h2 className="text-2xl font-bold text-slate-900 mb-2">Campaign Launched!</h2>
-        <p className="text-slate-500">Redirecting to your campaigns...</p>
+        <h2 className="text-2xl font-bold text-slate-900 mb-2">
+          Campaign launched on {launchedPlatforms.join(", ")}
+        </h2>
+        {launchFailures.length === 0 ? (
+          <p className="text-slate-500">Redirecting to your campaigns...</p>
+        ) : (
+          <div className="w-full max-w-md mt-2 space-y-3">
+            <p className="text-sm text-slate-500">
+              Some platforms did not launch. No ads are running on these:
+            </p>
+            {launchFailures.map((f) => (
+              <div
+                key={f.platform}
+                className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-left"
+              >
+                <div className="text-sm font-semibold text-amber-800">{f.platform}</div>
+                <div className="text-sm text-amber-700">{f.message}</div>
+                {f.nextStep && <div className="text-xs text-amber-600 mt-1">{f.nextStep}</div>}
+              </div>
+            ))}
+            <button
+              onClick={() => router.push("/dashboard/campaigns")}
+              className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition-colors"
+            >
+              Go to campaigns
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -521,6 +616,20 @@ export default function CampaignWizardPage() {
               </div>
             </div>
           </div>
+
+          {launchFailures.length > 0 && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 space-y-3">
+              <div className="text-sm font-semibold text-red-800">
+                Nothing was launched — no ads are running
+              </div>
+              {launchFailures.map((f) => (
+                <div key={f.platform} className="text-sm text-red-700">
+                  <span className="font-medium">{f.platform}:</span> {f.message}
+                  {f.nextStep && <div className="text-xs text-red-600 mt-0.5">{f.nextStep}</div>}
+                </div>
+              ))}
+            </div>
+          )}
 
           <button
             onClick={handleLaunch}

@@ -186,12 +186,56 @@ class Settings(BaseSettings):
                 "SECRET_KEY must be changed from the default value in non-development environments. "
                 "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
             )
-        if not self.ENCRYPTION_KEY:
-            _config_logger.warning(
-                "ENCRYPTION_KEY is not set — OAuth tokens will be stored unencrypted. "
-                "Generate one with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
-            )
+        self._validate_encryption_key()
         return self
+
+    def _validate_encryption_key(self) -> None:
+        """Fail closed on a missing/invalid ENCRYPTION_KEY outside development.
+
+        Without a usable Fernet key, encrypt_value() would silently write OAuth
+        tokens (Google Ads refresh tokens, Meta access tokens, Google Calendar
+        tokens) to the database as plaintext. That must stop the process at
+        startup rather than degrade quietly — same policy as SECRET_KEY above.
+        Development stays permissive (warn only) so local work is unaffected.
+        """
+        _generate_hint = (
+            "Generate one with: python -c "
+            "\"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        )
+        is_development = self.ENVIRONMENT == "development"
+
+        if not self.ENCRYPTION_KEY:
+            if is_development:
+                _config_logger.warning(
+                    "ENCRYPTION_KEY is not set — OAuth tokens will be stored "
+                    "unencrypted (development only). " + _generate_hint
+                )
+                return
+            raise ValueError(
+                "ENCRYPTION_KEY must be set in non-development environments; "
+                "without it OAuth tokens would be stored unencrypted. " + _generate_hint
+            )
+
+        # A present-but-malformed key is just as dangerous as a missing one:
+        # Fernet() raises lazily at first use, which would be mid-request.
+        try:
+            from cryptography.fernet import Fernet
+
+            key = self.ENCRYPTION_KEY
+            Fernet(key.encode() if isinstance(key, str) else key)
+        except Exception as exc:  # noqa: BLE001 — any construction failure is fatal
+            if is_development:
+                _config_logger.warning(
+                    "ENCRYPTION_KEY is not a valid Fernet key (%s) — OAuth tokens "
+                    "will be stored unencrypted (development only). %s",
+                    exc,
+                    _generate_hint,
+                )
+                return
+            raise ValueError(
+                "ENCRYPTION_KEY is not a valid Fernet key "
+                f"({exc}). It must be 32 url-safe base64-encoded bytes. " + _generate_hint
+            ) from exc
 
 
 settings = Settings()

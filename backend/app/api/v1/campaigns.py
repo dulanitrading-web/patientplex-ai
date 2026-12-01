@@ -78,6 +78,46 @@ def _overview_sync_fields(campaigns, sync_status: dict) -> dict:
     }
 
 
+# Which clinic ad-account connection a launch target really needs.
+# Click-to-WhatsApp ads are delivered by Meta, so they need the Meta
+# connection; ChatGPT campaigns are local drafts and need no provider.
+_LAUNCH_CONNECTION = {"GOOGLE": "GOOGLE", "META": "META", "WHATSAPP": "META"}
+_CONNECTION_LABEL = {"GOOGLE": "Google Ads", "META": "Meta Ads"}
+
+
+async def _connection_refusal(db: AsyncSession, doctor: Doctor, platform_key: str) -> dict | None:
+    """Refusal payload when this clinic cannot launch on ``platform_key``.
+
+    Returns None when the clinic's own credentials are stored and the provider
+    has not told us to reconnect; otherwise a per-platform result that says the
+    platform is NOT connected, so nothing is attempted and no failure is
+    swallowed into a success-looking response.
+    """
+    required = _LAUNCH_CONNECTION.get(platform_key)
+    if required is None:
+        return None
+
+    state = ad_sync.describe_state(
+        doctor, required, await ad_sync.get_sync_state(db, doctor.id, required)
+    )
+    if ad_sync.is_connected_locally(doctor, required) and not state.get("needs_reconnect"):
+        return None
+
+    detail = state.get("detail") or f"{required} is not connected"
+    return {
+        "action": "not_connected",
+        "error": f"Cannot launch: {detail}",
+        "required_connection": required,
+        "connection_status": state.get("status"),
+        "needs_reconnect": bool(state.get("needs_reconnect")),
+        "next_step": (
+            f"Connect your clinic's {_CONNECTION_LABEL[required]} account in Settings, then launch again."
+            if ad_sync.server_configured(required)
+            else "Ask support to finish the ad platform setup on this server."
+        ),
+    }
+
+
 def _sync_failed(result: dict) -> HTTPException:
     status_code = {
         ad_sync.NOT_CONFIGURED: 503,
@@ -180,6 +220,13 @@ async def launch_campaigns(
         if not config:
             continue
 
+        # A platform the clinic has not connected cannot run ads: refuse it
+        # explicitly instead of attempting the launch and swallowing the error.
+        refusal = await _connection_refusal(db, doctor, platform_key)
+        if refusal is not None:
+            results[platform_key.lower()] = refusal
+            continue
+
         existing_campaigns = existing_by_platform.get(platform_key, [])
 
         # AI Decision: evaluate existing campaigns and decide action
@@ -190,19 +237,22 @@ async def launch_campaigns(
             campaign = decision["campaign"]
 
             # Sync latest performance
+            warnings: list[str] = []
             if config["sync"]:
                 try:
-                    await config["sync"](campaign)
-                except Exception:
-                    pass
+                    sync_result = await config["sync"](campaign)
+                    if isinstance(sync_result, dict) and not sync_result.get("ok"):
+                        warnings.append(sync_result.get("message") or "Metrics sync failed")
+                except Exception as exc:
+                    warnings.append(f"Metrics sync failed: {exc}")
 
             # Run optimization if available
             optimization_result = None
             if config["optimize"]:
                 try:
                     optimization_result = await config["optimize"](campaign)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    warnings.append(f"Optimization failed: {exc}")
 
             results[platform_key.lower()] = {
                 "campaign_id": str(campaign.id),
@@ -213,6 +263,7 @@ async def launch_campaigns(
                 "reason": decision["reason"],
                 "health_score": decision["score"],
                 "optimization": optimization_result,
+                "warnings": warnings,
             }
 
         elif decision["action"] == "rebuild":
@@ -250,9 +301,28 @@ async def launch_campaigns(
 
     created_count = sum(1 for r in results.values() if r.get("action") == "created")
     optimized_count = sum(1 for r in results.values() if r.get("action") == "optimized")
+    rebuilt_count = sum(1 for r in results.values() if r.get("action") == "rebuilt")
+    not_connected = [p for p, r in results.items() if r.get("action") == "not_connected"]
+    failed = [p for p, r in results.items() if r.get("action") == "error"]
+
+    succeeded = created_count + optimized_count + rebuilt_count
+    message = f"{created_count} new campaigns created, {optimized_count} existing campaigns optimized"
+    if not_connected:
+        message += f"; not connected: {', '.join(sorted(not_connected))}"
+    if failed:
+        message += f"; failed: {', '.join(sorted(failed))}"
 
     return {
-        "message": f"{created_count} new campaigns created, {optimized_count} existing campaigns optimized",
+        "message": message,
+        # Per-platform truth: callers must read campaigns[<platform>].action
+        # and must not treat HTTP 200 as "every platform launched".
+        "launched_platforms": sorted(
+            p for p, r in results.items()
+            if r.get("action") in ("created", "optimized", "rebuilt")
+        ),
+        "not_connected_platforms": sorted(not_connected),
+        "failed_platforms": sorted(failed),
+        "all_succeeded": bool(results) and succeeded == len(results),
         "campaigns": results,
     }
 
