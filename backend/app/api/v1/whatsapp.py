@@ -300,6 +300,57 @@ async def _find_doctor_by_whatsapp(db: AsyncSession, webhook_value: dict) -> Doc
 
 # ---- Protected endpoints for doctor dashboard ----
 
+
+@router.post("/test")
+@limiter.limit("5/minute")
+async def send_test_message(
+    request: Request,
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Send a test WhatsApp message to the doctor's own number.
+
+    This verifies the full pipeline: credentials → Meta API → delivery.
+    Rate-limited to 5/minute to prevent abuse.
+    """
+    if not doctor.whatsapp_number:
+        raise HTTPException(status_code=400, detail="Set your WhatsApp number in Settings first")
+
+    if not whatsapp_service.is_connected:
+        raise HTTPException(
+            status_code=503,
+            detail="WhatsApp is not configured on the server. "
+                   "Set WHATSAPP_API_TOKEN and WHATSAPP_PHONE_NUMBER_ID.",
+        )
+
+    result = await whatsapp_service.send_message(
+        to=doctor.whatsapp_number,
+        message=(
+            f"✅ *PatientPlex AI — Test Message*\n\n"
+            f"This confirms WhatsApp is working for *{doctor.clinic_name or doctor.full_name}*.\n\n"
+            f"Your AI receptionist is ready to handle patient conversations, "
+            f"book appointments, and send reminders automatically.\n\n"
+            f"_Sent from your PatientPlex dashboard._"
+        ),
+        delivery=DeliveryContext(db=db, doctor_id=doctor.id, purpose="test"),
+    )
+    await db.commit()
+
+    if result.get("error"):
+        return {
+            "success": False,
+            "error": result["error"],
+            "category": result.get("category"),
+            "action": result.get("action"),
+        }
+
+    return {
+        "success": True,
+        "message": "Test message sent! Check your WhatsApp.",
+        "message_id": (result.get("messages") or [{}])[0].get("id"),
+    }
+
+
 @router.get("/conversations")
 async def list_conversations(
     status: ConversationStatus | None = None,

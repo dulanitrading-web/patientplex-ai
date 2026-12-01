@@ -13,6 +13,7 @@ import uuid
 import pytest
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.models.billing import PlanTier, Subscription, SubscriptionStatus
 from app.services.razorpay_service import razorpay_service
 
@@ -102,12 +103,14 @@ async def test_payment_status_reports_disabled(client):
 
 
 async def test_payments_webhook_fails_closed_without_secret(client, monkeypatch):
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "")
     monkeypatch.setattr(razorpay_service, "webhook_secret", "")
     resp = await client.post("/api/v1/payments/webhook", json={"event": "payment.captured"})
     assert resp.status_code == 503
 
 
 async def test_payments_webhook_rejects_bad_signature(client, monkeypatch):
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic-secret")
     monkeypatch.setattr(razorpay_service, "webhook_secret", "synthetic-secret")
     resp = await client.post(
         "/api/v1/payments/webhook", json={"event": "payment.captured"},
@@ -119,6 +122,7 @@ async def test_payments_webhook_rejects_bad_signature(client, monkeypatch):
 
 
 async def test_payments_webhook_accepts_valid_signature(client, monkeypatch):
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic-secret")
     monkeypatch.setattr(razorpay_service, "webhook_secret", "synthetic-secret")
     body = json.dumps({"event": "subscription.charged", "payload": {}}).encode()
     sig = hmac.new(b"synthetic-secret", body, hashlib.sha256).hexdigest()

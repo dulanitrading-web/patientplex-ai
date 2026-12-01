@@ -29,6 +29,7 @@ import {
   connectMetaAds,
   disconnectMetaAds,
   verifyWhatsApp,
+  sendWhatsAppTest,
   checkAdPlatform,
   syncAdPlatform,
   provisionExotelNumber,
@@ -110,6 +111,8 @@ export default function SettingsPage() {
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
   const [waCheck, setWaCheck] = useState<WhatsAppCheck | null>(null);
   const [waChecking, setWaChecking] = useState(false);
+  const [waTesting, setWaTesting] = useState(false);
+  const [waTestResult, setWaTestResult] = useState<{ success: boolean; message?: string; error?: string } | null>(null);
   const [provisioningExotel, setProvisioningExotel] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -464,6 +467,33 @@ export default function SettingsPage() {
             connectLabel={waChecking ? "Checking…" : "Check connection"}
           />
           {waCheck && <WhatsAppCheckPanel check={waCheck} />}
+          {mapIntegrationStatus(integrations?.whatsapp?.status) === "connected" && (
+            <div className="flex items-start gap-2 ml-7 -mt-1 mb-2">
+              <button
+                className="text-xs px-3 py-1 rounded bg-green-600 text-white hover:bg-green-700 disabled:opacity-50"
+                disabled={waTesting}
+                onClick={async () => {
+                  setWaTesting(true);
+                  setWaTestResult(null);
+                  try {
+                    const result = await sendWhatsAppTest();
+                    setWaTestResult(result);
+                  } catch (err: unknown) {
+                    setWaTestResult({ success: false, error: err instanceof Error ? err.message : "Test failed" });
+                  } finally {
+                    setWaTesting(false);
+                  }
+                }}
+              >
+                {waTesting ? "Sending…" : "Send Test Message"}
+              </button>
+              {waTestResult && (
+                <span className={`text-xs mt-0.5 ${waTestResult.success ? "text-green-600" : "text-red-500"}`}>
+                  {waTestResult.success ? waTestResult.message : waTestResult.error}
+                </span>
+              )}
+            </div>
+          )}
           {Number(integrations?.whatsapp?.delivery_problems_7d || 0) > 0 && (
             <div className="flex items-start gap-2 ml-7 -mt-1 mb-2">
               <AlertTriangle className="w-3 h-3 text-amber-500 flex-shrink-0 mt-0.5" />

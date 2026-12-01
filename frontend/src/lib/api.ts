@@ -401,6 +401,11 @@ export async function verifyWhatsApp() {
   return res.json();
 }
 
+export async function sendWhatsAppTest() {
+  const res = await fetchWithAuth("/whatsapp/test", { method: "POST" });
+  return res.json();
+}
+
 // Google Ads — Import existing campaigns
 export async function importGoogleAdsCampaigns() {
   const res = await fetchWithAuth("/integrations/google-ads/import-campaigns", { method: "POST" });
