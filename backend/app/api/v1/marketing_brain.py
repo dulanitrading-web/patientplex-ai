@@ -72,6 +72,7 @@ async def campaign_intelligence_analysis(
                 CampaignStatus.COMPLETED,
                 CampaignStatus.DRAFT,
             ]),
+            Campaign.platform_campaign_id.isnot(None),
         )
     )
     campaigns = result.scalars().all()

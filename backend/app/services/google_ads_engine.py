@@ -179,6 +179,17 @@ class GoogleAdsEngine:
 
     async def create_campaign_from_onboarding(self, doctor: Doctor) -> Campaign:
         """Create a complete Google Ads Search campaign from onboarding data."""
+        from sqlalchemy import select, and_
+
+        existing = (await self.db.execute(
+            select(Campaign).where(and_(
+                Campaign.doctor_id == doctor.id,
+                Campaign.platform == AdPlatform.GOOGLE,
+                Campaign.status.notin_([CampaignStatus.COMPLETED]),
+            ))
+        )).scalars().first()
+        if existing:
+            return existing
 
         specialty_key = doctor.specialty.value if doctor.specialty else "GENERAL_PHYSICIAN"
         config = SPECIALTY_CONFIGS.get(specialty_key, SPECIALTY_CONFIGS["GENERAL_PHYSICIAN"])
