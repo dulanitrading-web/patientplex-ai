@@ -90,19 +90,23 @@ async def test_onboarding_status(client, auth_headers):
 
 
 @pytest.mark.asyncio
-async def test_step1_same_name_doctors_get_unique_slugs(client):
+async def test_step1_same_name_doctors_get_unique_slugs(client, db_session):
     """Two doctors with the same name must both finish step 1 (no slug collision 500)."""
     import uuid
+    from sqlalchemy import text
 
     slugs = []
     for _ in range(2):
+        email = f"same-{uuid.uuid4().hex[:8]}@example.com"
         signup = await client.post("/api/v1/auth/signup", json={
             "full_name": "Dr. Same Name",
-            "email": f"same-{uuid.uuid4().hex[:8]}@example.com",
+            "email": email,
             "phone": "+919000000001",
             "password": "TestPass123!",
         })
         assert signup.status_code == 201
+        await db_session.execute(text("UPDATE doctors SET email_verified = 1 WHERE email = :e"), {"e": email})
+        await db_session.commit()
         headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
         resp = await client.put("/api/v1/onboarding/step1", headers=headers, json={
             "specialty": "DENTIST", "services": ["Root Canal"],

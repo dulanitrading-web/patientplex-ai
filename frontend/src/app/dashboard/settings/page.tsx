@@ -33,6 +33,7 @@ import {
   syncAdPlatform,
   provisionExotelNumber,
   updateProfile,
+  deleteAccount,
 } from "@/lib/api";
 
 interface DoctorProfile {
@@ -608,21 +609,72 @@ export default function SettingsPage() {
       </div>
 
       {/* Danger Zone */}
-      <div className="bg-white rounded-xl border border-red-500/20 p-5">
-        <SectionHeader icon={<AlertTriangle className="w-5 h-5 text-red-600" />} title="Danger Zone" className="text-red-600" />
-        <p className="text-sm text-slate-600 mt-2">Once you delete your account, there is no going back. All data will be permanently removed.</p>
-        <div className="mt-4">
-          <button disabled className="px-4 py-2 rounded-lg text-sm font-medium bg-red-50 text-red-600 cursor-not-allowed opacity-50">
-            Delete Account
-          </button>
-          <p className="text-xs text-slate-600 mt-2">Account deletion is currently disabled. Contact support at support@patientplex.ai.</p>
-        </div>
-      </div>
+      <DangerZone />
     </div>
   );
 }
 
 /* ---------- Sub-components ---------- */
+
+function DangerZone() {
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirmText, setConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleDelete = async () => {
+    if (confirmText !== "DELETE") {
+      setError('Please type "DELETE" to confirm.');
+      return;
+    }
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteAccount(password, confirmText);
+      localStorage.removeItem("pp_token");
+      document.cookie = "pp_token=; path=/; max-age=0";
+      window.location.href = "/login";
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to delete account.");
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-xl border border-red-500/20 p-5">
+      <SectionHeader icon={<AlertTriangle className="w-5 h-5 text-red-600" />} title="Danger Zone" className="text-red-600" />
+      <p className="text-sm text-slate-600 mt-2">Once you delete your account, there is no going back. All data will be permanently removed.</p>
+      {!showConfirm ? (
+        <div className="mt-4">
+          <button onClick={() => setShowConfirm(true)} className="px-4 py-2 rounded-lg text-sm font-medium bg-red-50 text-red-600 hover:bg-red-100 transition-colors">
+            Delete Account
+          </button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-3 max-w-sm">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Your password</label>
+            <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-red-500 focus:border-transparent" placeholder="Enter your password" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Type <span className="font-mono text-red-600">DELETE</span> to confirm</label>
+            <input type="text" value={confirmText} onChange={e => setConfirmText(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-red-500 focus:border-transparent" placeholder="DELETE" />
+          </div>
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <div className="flex gap-2">
+            <button onClick={handleDelete} disabled={deleting || confirmText !== "DELETE" || !password} className="px-4 py-2 rounded-lg text-sm font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+              {deleting ? "Deleting..." : "Permanently Delete"}
+            </button>
+            <button onClick={() => { setShowConfirm(false); setError(null); setPassword(""); setConfirmText(""); }} className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function SectionHeader({ icon, title, className }: { icon: React.ReactNode; title: string; className?: string }) {
   return (

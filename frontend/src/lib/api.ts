@@ -15,17 +15,18 @@ class ApiError extends Error {
 let _refreshing: Promise<string | null> | null = null;
 
 async function tryRefreshToken(): Promise<string | null> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("pp_token") : null;
-  if (!token) return null;
+  const refreshToken = typeof window !== "undefined" ? localStorage.getItem("pp_refresh_token") : null;
+  if (!refreshToken) return null;
   try {
     const res = await fetch(`${BASE_URL}/auth/refresh`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${refreshToken}`, "Content-Type": "application/json" },
     });
     if (res.ok) {
       const data = await res.json();
       const newToken = data.access_token;
       localStorage.setItem("pp_token", newToken);
+      if (data.refresh_token) localStorage.setItem("pp_refresh_token", data.refresh_token);
       const isSecure = window.location.protocol === "https:";
       document.cookie = `pp_token=${newToken}; path=/; max-age=${60 * 60 * 24}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
       return newToken;
@@ -90,6 +91,7 @@ async function fetchWithAuth(
       }
       // Refresh failed — clear auth and redirect
       localStorage.removeItem("pp_token");
+      localStorage.removeItem("pp_refresh_token");
       document.cookie = "pp_token=; path=/; max-age=0";
       if (!window.location.pathname.startsWith("/login") && !window.location.pathname.startsWith("/signup")) {
         window.location.href = "/login?expired=1";
@@ -680,5 +682,13 @@ export interface WhatsAppDelivery {
 
 export async function getWhatsAppDeliveries(problemsOnly = true): Promise<{ deliveries: WhatsAppDelivery[]; count: number }> {
   const res = await fetchWithAuth(`/whatsapp/deliveries?problems_only=${problemsOnly}&limit=50`);
+  return res.json();
+}
+
+export async function deleteAccount(password: string, confirmText: string) {
+  const res = await fetchWithAuth("/auth/account", {
+    method: "DELETE",
+    body: JSON.stringify({ password, confirm_text: confirmText }),
+  });
   return res.json();
 }
