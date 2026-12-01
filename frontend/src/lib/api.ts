@@ -446,6 +446,14 @@ export async function requestPasswordReset(email: string) {
   return res.json();
 }
 
+export async function resetPassword(token: string, newPassword: string) {
+  const res = await fetchWithAuth("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+  return res.json();
+}
+
 // Conversion Summary (doctor-friendly metrics)
 export async function getConversionSummary(days = 30) {
   const res = await fetchWithAuth(`/conversions/summary?days=${days}`);
