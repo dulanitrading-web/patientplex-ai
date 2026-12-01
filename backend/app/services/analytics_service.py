@@ -503,7 +503,7 @@ class AnalyticsService:
     # ──────────────────────────────────────────────────────
 
     async def get_funnel_drop_off(self, doctor_id: UUID, days: int = 30) -> dict:
-        """Identify where patients are dropping off in the acquisition funnel."""
+        """Funnel drop-off: merges ConversionEvent with Appointment counts."""
         period = reporting_period(days)
 
         result = await self.db.execute(
@@ -520,6 +520,20 @@ class AnalyticsService:
         )
         rows = result.all()
         stage_counts = {row.stage.value: row.count for row in rows}
+
+        # Augment with authoritative Appointment-table counts so the funnel
+        # never shows fewer bookings/visits than the KPI tiles.
+        appts = await self._appointments_in(doctor_id, period)
+        booked_count = len(appts)
+        attended_count = sum(
+            1 for a in appts if a.status == AppointmentStatus.ATTENDED
+        )
+        stage_counts["BOOKING_CONFIRMED"] = max(
+            stage_counts.get("BOOKING_CONFIRMED", 0), booked_count,
+        )
+        stage_counts["PATIENT_ATTENDED"] = max(
+            stage_counts.get("PATIENT_ATTENDED", 0), attended_count,
+        )
 
         funnel_order = [
             ("AD_CLICK", "Ad Click"),
@@ -550,6 +564,8 @@ class AnalyticsService:
             if drop_rate > biggest_leak["drop_rate"] and i > 0:
                 biggest_leak = {"stage": label, "drop_rate": drop_rate}
 
+        total_tracked = sum(d["count"] for d in funnel)
+
         leak_recommendations = {
             "Landing Page": "Improve landing page load speed and messaging clarity. Add stronger CTAs.",
             "WhatsApp Started": "Reduce friction in WhatsApp opt-in. Use clearer CTA buttons on landing page.",
@@ -563,6 +579,7 @@ class AnalyticsService:
         return {
             **period.as_dict(),
             "funnel": funnel,
+            "total_stages_tracked": total_tracked,
             "biggest_leak": biggest_leak,
             "recommendation": leak_recommendations.get(
                 biggest_leak["stage"], "Review funnel for optimization opportunities"
