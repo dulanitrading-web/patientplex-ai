@@ -48,11 +48,35 @@ _testing = os.environ.get("TESTING", "").lower() == "true"
 
 
 def _get_real_client_ip(request: Request) -> str:
-    """Extract the real client IP from X-Forwarded-For (behind Render proxy)."""
+    """Extract the real client IP from behind Render's proxy.
+
+    Security: the leftmost X-Forwarded-For entry is client-supplied and
+    trivially spoofed to bypass rate limits. On Render (single proxy layer)
+    the LAST entry is what Render's own edge added -- the actual client IP.
+
+    If X-Forwarded-For has more than 2 entries it likely contains
+    client-injected values, so we take the rightmost non-private IP.
+    If nothing usable is found, fall back to request.client.host.
+    """
+    import ipaddress
+
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
-    return get_remote_address(request)
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if len(parts) == 1:
+            return parts[0]
+        # Walk from the right (proxy-appended entries) and return the
+        # first non-private IP, which is the real client IP.
+        for ip_str in reversed(parts):
+            try:
+                addr = ipaddress.ip_address(ip_str)
+                if not addr.is_private:
+                    return ip_str
+            except ValueError:
+                continue
+        # All entries were private or malformed; use the rightmost one.
+        return parts[-1]
+    return request.client.host if request.client else get_remote_address(request)
 
 
 limiter = Limiter(

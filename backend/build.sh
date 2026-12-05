@@ -260,6 +260,13 @@ else:
     """)
     print('  ✓ index uq_appointments_staff_active_slot — OK')
 
+# Migration 015: Add is_seeded flag to patients for purge tooling,
+# and is_active to doctors for account deletion.
+cur.execute("ALTER TABLE patients ADD COLUMN IF NOT EXISTS is_seeded BOOLEAN NOT NULL DEFAULT FALSE")
+print('  ✓ patients.is_seeded — OK')
+cur.execute("ALTER TABLE doctors ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE")
+print('  ✓ doctors.is_active — OK')
+
 conn.commit()
 cur.close()
 conn.close()
