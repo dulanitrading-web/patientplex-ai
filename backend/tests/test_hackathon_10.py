@@ -106,13 +106,15 @@ async def test_booking_rate_limit_disabled_in_test_mode(client: AsyncClient, onb
         target += timedelta(days=1)
 
     # Fire 6 requests in a row — all should succeed because rate limiter is off
+    # Use morning hours (09:00-11:30) to stay within typical clinic hours
+    times = ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30"]
     for i in range(6):
         resp = await client.post(f"/api/v1/public/book/{slug}/book", json={
             "patient_name": f"Patient {i}",
             "patient_phone": f"+9199000000{i:02d}",
             "treatment": "Cleaning",
             "date": target.isoformat(),
-            "time": f"{10 + i}:00",
+            "time": times[i],
         })
         assert resp.status_code == 200, f"Request {i} failed: {resp.text}"
 

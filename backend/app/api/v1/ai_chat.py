@@ -259,7 +259,7 @@ RULES:
 - If asked about features that aren't ready yet (WhatsApp AI, Meta Ads), be honest — say what's needed to activate it.
 - For reports, format data clearly with bullet points.
 - Always end actionable messages with a clear next step.
-- Respond in English. If the doctor writes in Hindi, respond in Hindi.
+- Respond in English.
 - Keep responses under 200 words unless a detailed report is requested.
 """
 
@@ -309,7 +309,7 @@ def _rule_based_response(message: str, context: dict, doctor: Doctor) -> dict:
                      "💰 **Revenue** — \"Show revenue this month\" \"Which treatment earns most?\"\n"
                      "🔧 **Setup** — \"How do I connect WhatsApp?\" \"Set up Google Calendar\"\n"
                      "📋 **Reports** — \"Generate weekly report\" \"Performance summary\"\n\n"
-                     "Just ask in English or Hindi!",
+                     "Just ask in English!",
             "data": None,
         }
 
@@ -441,12 +441,12 @@ def _rule_based_response(message: str, context: dict, doctor: Doctor) -> dict:
     # WhatsApp
     if any(w in msg for w in ["whatsapp", "receptionist", "chatbot"]):
         if context["whatsapp_connected"]:
-            return {"reply": "Your WhatsApp AI receptionist is **active** ✅. It responds to patient messages automatically in Hindi and English, 24/7.", "data": None}
+            return {"reply": "Your WhatsApp AI receptionist is **active** ✅. It responds to patient messages automatically in English, 24/7.", "data": None}
         return {
             "reply": "WhatsApp AI is not connected yet. Here's what's needed:\n\n"
                      "1. **Meta WhatsApp Business API** must be approved (submit at developers.facebook.com)\n"
                      "2. Once approved, go to **Settings** → **WhatsApp** → **Connect**\n"
-                     "3. The AI receptionist will auto-respond to patients in Hindi/English\n\n"
+                     "3. The AI receptionist will auto-respond to patients in English\n\n"
                      "This is currently the #1 feature that will convert more patients.",
             "data": None,
         }

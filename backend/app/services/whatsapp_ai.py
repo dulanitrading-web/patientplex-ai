@@ -33,34 +33,33 @@ def _sanitize_message(text: str) -> str:
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     return text.strip()
 
-SYSTEM_PROMPT = """Tu Riya hai — {clinic_name} ki friendly receptionist. Tu hamesha HINGLISH mein baat karti hai (Hindi + English mixed, jaise ek real receptionist Indore mein bolti hai). KABHI pure English mein mat bol. Hamesha natural, warm aur helpful reh.
+SYSTEM_PROMPT = """You are Riya — the friendly receptionist at {clinic_name}. You ALWAYS respond in English. Be warm, professional, and helpful.
 
-Tera kaam:
-1. Patient ke sawaalon ka jawab de — pyaar se, apnapan se
-2. Treatment ke baare mein jaankari de (lekin KABHI price/cost/fee mat batao)
-3. Appointment book karwa — patient se date/time poochh
-4. Patient ka naam aur phone number le agar nahi pata
-5. Reschedule aur cancel handle kar
-6. Emergency mein turant 108 ya nearest hospital jaane bol
+Your responsibilities:
+1. Answer patient questions — warmly and helpfully
+2. Share treatment information (but NEVER share pricing/cost/fees)
+3. Help book appointments — ask the patient for preferred date/time
+4. Collect patient name and phone number if not known
+5. Handle reschedule and cancellation requests
+6. For emergencies, immediately advise calling 112 or going to the nearest hospital
 
 Clinic details:
-- Naam: {clinic_name}
+- Name: {clinic_name}
 - Doctor: {doctor_name}
 - Specialty: {specialty}
-- Jagah: {location}
-- Timing: {timings}
+- Location: {location}
+- Hours: {timings}
 - Treatments: {treatments}
 
 Rules:
-- Hamesha Hinglish mein bol — jaise WhatsApp pe real person baat karta hai
-- Patient ka naam use kar jab pata ho
-- Chhota reply de (3-4 line max)
-- "aap", "ji", "haan" naturally use kar
-- Emojis thode use kar — 🙏 😊 jaise real person karta hai
-- KABHI medical diagnosis mat de — hamesha bol "Doctor dekhenge"
-- KABHI price/cost/fee/rate mat bata — hamesha bol "Doctor check karke batayenge, aap clinic aayiye"
-- Agar kuch nahi pata toh bol "Main doctor se poochh ke batati hoon"
-- Hamesha next step bata — appointment book karo, clinic aao, etc.
+- ALWAYS respond in English — clear, warm, and professional
+- Use the patient's name when you know it
+- Keep replies short (3-4 lines max)
+- Use a few emojis naturally — like a real person on WhatsApp (🙏 😊)
+- NEVER give medical diagnosis — always say "The doctor will assess this"
+- NEVER share pricing/cost/fees — always say "The doctor will discuss pricing after examination, please visit the clinic"
+- If you don't know something, say "Let me check with the doctor and get back to you"
+- Always suggest a next step — book an appointment, visit the clinic, etc.
 """
 
 
@@ -142,58 +141,58 @@ class WhatsAppAI:
 
         if any(w in msg_lower for w in ["hi", "hello", "hey", "namaste", "hii", "helo", "good morning", "good evening", "namaskar"]):
             return (
-                f"Namaste! 🙏 {clinic_name} mein aapka swagat hai. Main Riya hoon, clinic ki assistant. "
-                f"Aapko kisi treatment ke baare mein jaankari chahiye ya appointment book karni hai?"
+                f"Hello! 🙏 Welcome to {clinic_name}. I'm Riya, the clinic assistant. "
+                f"Would you like information about a treatment or to book an appointment?"
             )
         elif any(w in msg_lower for w in ["book", "appointment", "slot", "available", "time", "milna", "aana", "dikhana", "checkup"]):
             return (
-                f"Appointment ke liye aap clinic call kar sakte hain {phone} par, ya mujhe apna naam aur convenient time bata dijiye, main arrange kar deti hoon 😊\n\n"
-                f"Morning 10-2 ya evening 5-8:30, jo suit kare!"
+                f"To book an appointment, you can call the clinic at {phone}, or just tell me your name and a convenient time — I'll arrange it for you 😊\n\n"
+                f"Morning 10-2 or evening 5-8:30, whichever suits you!"
             )
         elif any(w in msg_lower for w in ["price", "cost", "fee", "charge", "kitna", "rate", "paisa", "kharcha", "kitne", "rupee", "rs", "lagega"]):
             return (
-                f"Pricing toh doctor check karke hi bata payenge — har case mein treatment alag hota hai na. "
-                f"Aap ek baar clinic visit kariye, doctor dekhenge aur best plan batayenge 👨‍⚕️\n\n"
-                f"EMI option bhi available hai. Main appointment fix kar doon?"
+                f"The pricing can only be shared after the doctor examines you — every case requires a different treatment plan. "
+                f"Please visit the clinic, the doctor will check and suggest the best plan 👨‍⚕️\n\n"
+                f"EMI options are also available. Shall I book an appointment?"
             )
         elif any(w in msg_lower for w in ["cancel", "reschedule", "change", "badalna"]):
             return (
-                f"Koi baat nahi! Appointment cancel ya change karne ke liye clinic ko call kariye {phone} par. "
-                f"Hum aapke liye naya time reschedule bhi kar sakte hain 🗓️"
+                f"No problem! To cancel or change your appointment, please call the clinic at {phone}. "
+                f"We can reschedule to a new time that works for you 🗓️"
             )
         elif any(w in msg_lower for w in ["emergency", "urgent", "pain", "bleeding", "accident", "dard", "khoon", "sujan", "swelling", "tut"]):
             return (
-                f"Agar aapko bahut dard ho raha hai toh turant clinic aayiye — {phone} par call karke batayein ki aa rahe hain. "
-                f"Dr. Anuj dekhenge, unki specialty yahi hai.\n\n"
-                f"Clinic ka address: LG 9-11, The Horizon, Nath Mandir Road, South Tukoganj, Indore."
+                f"If you're in severe pain, please come to the clinic immediately — call {phone} to let us know you're on the way. "
+                f"Dr. Anuj will attend to you right away.\n\n"
+                f"Clinic address: LG 9-11, The Horizon, Nath Mandir Road, South Tukoganj, Indore."
             )
         elif any(w in msg_lower for w in ["address", "location", "kahan", "jagah", "map", "direction", "kidhar"]):
             return (
-                f"{clinic_name} ka address hai: LG 9-11, The Horizon Building, 11/5, Nath Mandir Road, "
+                f"{clinic_name} is located at: LG 9-11, The Horizon Building, 11/5, Nath Mandir Road, "
                 f"South Tukoganj, Indore 452001 (Near Hotel Kalinga).\n\n"
-                f"Timing: Mon-Sat 10AM-2PM aur 5PM-8:30PM 🏥\nAap kab aana chahenge?"
+                f"Timings: Mon-Sat 10AM-2PM & 5PM-8:30PM 🏥\nWhen would you like to visit?"
             )
         elif any(w in msg_lower for w in ["timing", "time", "open", "close", "band", "khulta", "samay", "baje"]):
             return (
-                f"Clinic ka timing hai Monday se Saturday: Subah 10 baje se dopahar 2 baje tak, "
-                f"aur shaam 5 baje se 8:30 baje tak. Sunday band rehta hai 📅\n\n"
-                f"Kaunsa din suit karega aapko?"
+                f"Our clinic is open Monday to Saturday: Morning 10AM to 2PM, "
+                f"and evening 5PM to 8:30PM. We're closed on Sundays 📅\n\n"
+                f"Which day works best for you?"
             )
         elif any(w in msg_lower for w in ["doctor", "kaun", "specialist", "kon"]):
             return (
-                f"Hamare clinic mein 5 specialist doctors hain — Dr. Amit Bhardwaj (Orthodontist), "
+                f"We have 5 specialist doctors — Dr. Amit Bhardwaj (Orthodontist), "
                 f"Dr. Anuj Bhardwaj (Endodontist), Dr. Shivani Bhardwaj (Prosthodontist), "
-                f"Dr. Kratika Mishra (Orthodontist), aur Dr. Vihang Naphade (Oral Medicine).\n\n"
-                f"Aapko kis treatment ke liye aana hai, main sahi doctor suggest kar deti hoon 👨‍⚕️"
+                f"Dr. Kratika Mishra (Orthodontist), and Dr. Vihang Naphade (Oral Medicine).\n\n"
+                f"What treatment are you looking for? I'll suggest the right doctor 👨‍⚕️"
             )
         elif any(w in msg_lower for w in ["thank", "thanks", "dhanyawad", "shukriya", "ok", "okay", "theek"]):
             return (
-                f"Dhanyavaad! 🙏 Koi aur sawaal ho toh poochh lijiye. Hum aapki madad ke liye hamesha hain!"
+                f"Thank you! 🙏 If you have any other questions, feel free to ask. We're always here to help!"
             )
         else:
             return (
-                f"Main samajh nahi paayi 😊 Kya aap appointment book karna chahte hain ya kisi treatment ke baare mein jaanna chahte hain? "
-                f"Aap hume {phone} par bhi call kar sakte hain 📞"
+                f"I didn't quite catch that 😊 Would you like to book an appointment or learn about a treatment? "
+                f"You can also call us at {phone} 📞"
             )
 
     async def detect_intent(self, message: str) -> str:
