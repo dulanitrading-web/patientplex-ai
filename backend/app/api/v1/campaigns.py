@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
@@ -180,6 +180,18 @@ async def launch_campaigns(
         if not config:
             continue
 
+        # Check platform connection before launching
+        if platform_key in ("GOOGLE", "META"):
+            sync_state = await ad_sync.get_sync_state(db, doctor.id, platform_key)
+            state_desc = ad_sync.describe_state(doctor, platform_key, sync_state)
+            if state_desc.get("status") in ("not_connected", "expired", "disabled"):
+                results[platform_key.lower()] = {
+                    "success": False,
+                    "action": "error",
+                    "error": f"{platform_key} is not connected: {state_desc.get('detail', 'Connect the platform first')}",
+                }
+                continue
+
         existing_campaigns = existing_by_platform.get(platform_key, [])
 
         # AI Decision: evaluate existing campaigns and decide action
@@ -264,7 +276,11 @@ async def list_campaigns(
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all campaigns for the authenticated doctor."""
+    """List all campaigns for the authenticated doctor.
+
+    Deduplicates campaigns that share the same platform_campaign_id or
+    the same generated name pattern, keeping only the most recent one.
+    """
     query = select(Campaign).where(Campaign.doctor_id == doctor.id)
     if platform:
         query = query.where(Campaign.platform == platform)
@@ -275,15 +291,81 @@ async def list_campaigns(
     result = await db.execute(query)
     campaigns = result.scalars().all()
 
+    # Deduplicate: if multiple campaigns share a platform_campaign_id or
+    # the exact same name, keep only the most recent (first in desc order).
+    seen_provider_ids: set[str] = set()
+    seen_names: set[str] = set()
+    deduped: list[Campaign] = []
+    for c in campaigns:
+        key = f"{c.platform.value}:{c.platform_campaign_id}" if c.platform_campaign_id else None
+        name_key = f"{c.platform.value}:{c.name}"
+        if key and key in seen_provider_ids:
+            continue
+        if name_key in seen_names:
+            continue
+        if key:
+            seen_provider_ids.add(key)
+        seen_names.add(name_key)
+        deduped.append(c)
+
     # Per-platform sync health so the UI can tell empty / stale / failed /
     # expired / disabled apart instead of showing zeros.
     sync_status = await _sync_status(db, doctor)
 
     return {
-        "campaigns": [_serialize_campaign(c, sync_status=sync_status) for c in campaigns],
-        "count": len(campaigns),
+        "campaigns": [_serialize_campaign(c, sync_status=sync_status) for c in deduped],
+        "count": len(deduped),
         "ads_enabled": settings.ADS_ENABLED,
         "sync_status": sync_status,
+    }
+
+
+@router.delete("/cleanup-duplicates", dependencies=ADS_WRITE)
+async def cleanup_duplicate_campaigns(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove duplicate phantom campaigns, keeping the most recent of each group.
+
+    A duplicate is defined as campaigns that share the same
+    (platform, platform_campaign_id) or (platform, name) within a clinic.
+    Auth required, owner only.
+    """
+    result = await db.execute(
+        select(Campaign).where(Campaign.doctor_id == doctor.id)
+        .order_by(Campaign.created_at.desc())
+    )
+    all_campaigns = result.scalars().all()
+
+    seen_provider_ids: set[str] = set()
+    seen_names: set[str] = set()
+    keep_ids: set = set()
+    duplicates: list[Campaign] = []
+
+    for c in all_campaigns:
+        key = f"{c.platform.value}:{c.platform_campaign_id}" if c.platform_campaign_id else None
+        name_key = f"{c.platform.value}:{c.name}"
+        is_dup = False
+        if key and key in seen_provider_ids:
+            is_dup = True
+        if name_key in seen_names:
+            is_dup = True
+        if key:
+            seen_provider_ids.add(key)
+        seen_names.add(name_key)
+        if is_dup:
+            duplicates.append(c)
+        else:
+            keep_ids.add(c.id)
+
+    for dup in duplicates:
+        await db.delete(dup)
+    await db.commit()
+
+    return {
+        "removed": len(duplicates),
+        "remaining": len(keep_ids),
+        "removed_ids": [str(d.id) for d in duplicates],
     }
 
 

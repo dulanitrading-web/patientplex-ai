@@ -1,5 +1,6 @@
 """Authentication endpoints: signup, login, profile, token refresh, email verification, and password reset."""
 
+import hashlib
 import logging
 import secrets
 import time
@@ -9,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer
+from pydantic import BaseModel
 import os
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -357,9 +359,12 @@ async def forgot_password(
     doctor = result.scalar_one_or_none()
 
     if doctor:
-        # Generate token and store in database (survives deploys and horizontal scaling)
+        # Generate token and store its SHA-256 hash in the database so a DB
+        # read cannot be used for account takeover.
         token = secrets.token_urlsafe(48)
-        doctor.reset_token = token
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        from datetime import datetime, timezone, timedelta
+        doctor.reset_token = token_hash
         doctor.reset_token_expires = datetime.now(timezone.utc) + timedelta(seconds=_RESET_TOKEN_TTL)
         await db.commit()
 
@@ -392,8 +397,10 @@ async def reset_password(
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using a valid reset token."""
+    from datetime import datetime, timezone
+    token_hash = hashlib.sha256(body.token.encode()).hexdigest()
     result = await db.execute(
-        select(Doctor).where(Doctor.reset_token == body.token)
+        select(Doctor).where(Doctor.reset_token == token_hash)
     )
     doctor = result.scalar_one_or_none()
     if not doctor:
@@ -413,6 +420,89 @@ async def reset_password(
     log_audit(action="password_reset", actor_id=str(doctor.id), resource="auth", details={})
 
     return {"message": "Password has been reset successfully. You can now log in."}
+
+
+class AccountDeleteRequest(BaseModel):
+    """Confirm account deletion with the user's current password."""
+    password: str
+
+
+@router.delete("/account")
+async def delete_account(
+    body: AccountDeleteRequest,
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Soft-delete the doctor account and anonymize associated patient data.
+
+    Requires password confirmation. Sets is_active = False, clears PII,
+    anonymizes patients, cancels appointments, and clears conversations.
+    """
+    if not verify_password(body.password, doctor.password_hash):
+        raise HTTPException(status_code=403, detail="Incorrect password.")
+
+    from datetime import datetime, timezone as tz
+    from app.models.patient import Patient
+    from app.models.conversation import Conversation, Appointment, AppointmentStatus
+
+    # Soft-delete the doctor
+    doctor.is_active = False
+    doctor.full_name = "Deleted Account"
+    doctor.phone = ""
+    doctor.clinic_name = None
+    doctor.clinic_address = None
+    doctor.whatsapp_number = None
+    doctor.reset_token = None
+    doctor.reset_token_expires = None
+    doctor.google_ads_refresh_token = None
+    doctor.meta_ads_access_token = None
+    doctor.google_calendar_token = None
+
+    # Anonymize associated patients
+    patients_result = await db.execute(
+        select(Patient).where(Patient.doctor_id == doctor.id)
+    )
+    patients = patients_result.scalars().all()
+    for patient in patients:
+        patient.name = "Deleted"
+        patient.phone = ""
+        patient.email = None
+        patient.notes = None
+
+    # Cancel future appointments
+    appointments_result = await db.execute(
+        select(Appointment).where(
+            Appointment.doctor_id == doctor.id,
+            Appointment.status.in_([AppointmentStatus.CONFIRMED, AppointmentStatus.REMINDED]),
+        )
+    )
+    appointments = appointments_result.scalars().all()
+    for appt in appointments:
+        appt.status = AppointmentStatus.CANCELLED
+        appt.patient_name = "Deleted"
+        appt.patient_phone = ""
+        appt.patient_email = None
+
+    # Clear conversation PII
+    conversations_result = await db.execute(
+        select(Conversation).where(Conversation.doctor_id == doctor.id)
+    )
+    conversations = conversations_result.scalars().all()
+    for conv in conversations:
+        conv.patient_name = "Deleted"
+        conv.patient_phone = ""
+        conv.messages = []
+
+    await db.commit()
+
+    log_audit(
+        action="account_deleted",
+        actor_id=str(doctor.id),
+        resource="auth",
+        details={"patients_anonymized": len(patients)},
+    )
+
+    return {"message": "Account deleted and data anonymized.", "patients_anonymized": len(patients)}
 
 
 def _ai_provider_integration(status: dict) -> dict:

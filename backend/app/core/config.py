@@ -76,8 +76,6 @@ class Settings(BaseSettings):
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_PHONE_NUMBER: str = ""
-    TWILIO_WHATSAPP_NUMBER: str = ""
-
     # Call handling
     CALL_PROVIDER: str = "exotel"  # "exotel" (India) or "twilio" (international)
     MISSED_CALL_WHATSAPP_DELAY_SECONDS: int = 30  # Wait before sending WhatsApp after missed call
@@ -136,12 +134,10 @@ class Settings(BaseSettings):
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: str = ""
     GOOGLE_ADS_WEBHOOK_SECRET: str = ""  # Shared secret for /webhooks/google-ads (x-webhook-secret header)
 
-    # Meta Marketing API
-    META_ACCESS_TOKEN: str = ""
-    META_AD_ACCOUNT_ID: str = ""
-
-    # Google My Business API
-    GOOGLE_GMB_API_KEY: str = ""
+    # Dead env vars removed (go-live audit): META_ACCESS_TOKEN,
+    # META_AD_ACCOUNT_ID, GOOGLE_GMB_API_KEY were defined but never read
+    # by any service. Per-clinic OAuth tokens on the Doctor model are used
+    # instead. TWILIO_WHATSAPP_NUMBER was also unused.
 
     # ChatGPT Ads — OpenAI Ads API key (scoped to one ad account, created in
     # OpenAI Ads Manager). Separate credential from OPENAI_API_KEY. Used only
