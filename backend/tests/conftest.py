@@ -29,6 +29,8 @@ from app.models.campaign import Campaign, AdPlatformSync  # noqa
 from app.models.call_log import CallLog, ConversionEvent  # noqa
 from app.models.billing import Subscription, Invoice  # noqa
 from app.models.message_delivery import MessageDelivery  # noqa
+from app.models.patient import Patient  # noqa
+from app.models.clinic_staff import ClinicStaff  # noqa
 
 # SQLite in-memory — no PostgreSQL needed
 TEST_DB_URL = "sqlite+aiosqlite:///file::memory:?cache=shared&uri=true"

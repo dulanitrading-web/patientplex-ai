@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import Link from "next/link";
 import {
   Loader2,
   TrendingUp,
@@ -181,6 +182,48 @@ export default function AnalyticsPage() {
   const lifetimeConversions = campaigns?.total_conversions ?? 0;
   const lifetimeCostPerConversion =
     lifetimeSpend > 0 && lifetimeConversions > 0 ? Math.round(lifetimeSpend / lifetimeConversions) : null;
+
+  const hasData = (totalEnquiries !== null && totalEnquiries > 0) ||
+                  (totalBooked !== null && totalBooked > 0) ||
+                  (campaigns !== null && campaigns.total_campaigns > 0);
+
+  if (!hasData) {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">Analytics &amp; ROI</h1>
+            <p className="text-sm text-slate-600 mt-0.5">Track your patient acquisition performance</p>
+          </div>
+        </div>
+        <div className="bg-slate-50/80 rounded-2xl border border-slate-200 p-10 text-center max-w-xl mx-auto">
+          <BarChart3 className="w-12 h-12 text-slate-300 mx-auto mb-4" />
+          <h2 className="text-lg font-semibold text-slate-700 mb-2">Analytics will populate as patients book and visit</h2>
+          <p className="text-sm text-slate-500 mb-6">Here is what we will track:</p>
+          <div className="grid grid-cols-2 gap-3 text-left max-w-sm mx-auto mb-6">
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <Users className="w-4 h-4 text-violet-500" /> New enquiries
+            </div>
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <Calendar className="w-4 h-4 text-emerald-500" /> Appointments booked
+            </div>
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <CheckCircle2 className="w-4 h-4 text-green-500" /> Attendance rate
+            </div>
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <IndianRupee className="w-4 h-4 text-amber-500" /> Ad spend &amp; ROI
+            </div>
+          </div>
+          <Link
+            href="/dashboard/appointments"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-medium text-sm transition-colors shadow-sm"
+          >
+            <Calendar className="w-4 h-4" /> Log Your First Appointment
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   const funnelStages: FunnelStage[] =
     funnel ||

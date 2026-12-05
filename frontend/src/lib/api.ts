@@ -703,3 +703,15 @@ export async function getWhatsAppDeliveries(problemsOnly = true): Promise<{ deli
   const res = await fetchWithAuth(`/whatsapp/deliveries?problems_only=${problemsOnly}&limit=50`);
   return res.json();
 }
+
+// Setup checklist status
+export async function getSetupStatus() {
+  const res = await fetchWithAuth("/onboarding/setup-status");
+  return res.json();
+}
+
+// Usage meters
+export async function getUsage() {
+  const res = await fetchWithAuth("/billing/usage");
+  return res.json();
+}
