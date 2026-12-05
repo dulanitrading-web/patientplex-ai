@@ -1,8 +1,10 @@
-"""Authentication endpoints: signup, login, profile, and password reset."""
+"""Authentication endpoints: signup, login, profile, token refresh, email verification, and password reset."""
 
 import logging
 import secrets
 import time
+
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -18,17 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import log_audit
 from app.core.config import settings
-from app.core.security import create_access_token, hash_password, verify_password, verify_token
+from app.core.security import create_access_token, create_refresh_token, hash_password, verify_password, verify_token
 from app.db.session import get_db
 from app.models.doctor import Doctor
 from app.schemas.doctor import (
     DoctorCreate, DoctorLogin, DoctorResponse, TokenResponse,
     ProfileUpdate, ForgotPasswordRequest, ResetPasswordRequest,
+    RefreshTokenRequest, VerifyEmailRequest, ResendVerificationRequest,
 )
 
 logger = logging.getLogger(__name__)
 
 _RESET_TOKEN_TTL = 3600  # 1 hour
+_VERIFICATION_TOKEN_TTL = 86400  # 24 hours
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -47,6 +51,9 @@ async def get_current_doctor(
     )
     try:
         payload = verify_token(token)
+        # Only access tokens may be used for API authentication
+        if payload.get("type") == "refresh":
+            raise credentials_exception
         doctor_id: str | None = payload.get("sub")
         if doctor_id is None:
             raise credentials_exception
@@ -83,9 +90,10 @@ async def require_billing_role(
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("20/minute")
 async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depends(get_db)) -> TokenResponse:
-    """Register a new doctor account and return a JWT.
+    """Register a new doctor account and return JWT tokens.
 
     Raises 409 if the email is already registered.
+    Also sends a verification email if the email service is configured.
     """
     existing = await db.execute(select(Doctor).where(Doctor.email == body.email))
     if existing.scalar_one_or_none():
@@ -94,23 +102,49 @@ async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depend
             detail="A doctor with this email already exists.",
         )
 
+    # Generate email verification token
+    verification_token = secrets.token_urlsafe(48)
+    verification_expires = datetime.now(timezone.utc) + timedelta(seconds=_VERIFICATION_TOKEN_TTL)
+
     doctor = Doctor(
         full_name=body.full_name,
         email=body.email,
         phone=body.phone,
         password_hash=hash_password(body.password),
+        email_verified=False,
+        verification_token=verification_token,
+        verification_token_expires=verification_expires,
     )
     db.add(doctor)
     await db.commit()
     await db.refresh(doctor)
 
     access_token = create_access_token(data={"sub": str(doctor.id)})
+    refresh_token = create_refresh_token(data={"sub": str(doctor.id)})
 
     log_audit(action="signup", actor_id=str(doctor.id), resource="auth", details={"email": doctor.email})
+
+    # Send verification email asynchronously (best-effort)
+    try:
+        from app.services.email_service import send_verification_email, email_service_configured
+        if email_service_configured():
+            await send_verification_email(
+                email=doctor.email,
+                name=doctor.full_name,
+                token=verification_token,
+            )
+            logger.info("Verification email sent to %s", doctor.email)
+        else:
+            logger.warning(
+                "Verification email not sent for %s — email service not configured.", doctor.email
+            )
+    except Exception as e:
+        logger.error("Failed to send verification email: %s", e)
 
     response = JSONResponse(
         content={
             "access_token": access_token,
+            "refresh_token": refresh_token,
             "token_type": "bearer",
             "user": {
                 "full_name": doctor.full_name,
@@ -126,7 +160,7 @@ async def signup(request: Request, body: DoctorCreate, db: AsyncSession = Depend
 @router.post("/login", response_model=TokenResponse)
 @limiter.limit("5/15minutes")
 async def login(request: Request, body: DoctorLogin, db: AsyncSession = Depends(get_db)) -> TokenResponse:
-    """Authenticate a doctor by email/password and return a JWT.
+    """Authenticate a doctor by email/password and return JWT tokens.
 
     Raises 401 on invalid credentials.
     """
@@ -139,12 +173,14 @@ async def login(request: Request, body: DoctorLogin, db: AsyncSession = Depends(
         )
 
     access_token = create_access_token(data={"sub": str(doctor.id)})
+    refresh_token = create_refresh_token(data={"sub": str(doctor.id)})
 
     log_audit(action="login", actor_id=str(doctor.id), resource="auth", details={"email": doctor.email})
 
     response = JSONResponse(
         content={
             "access_token": access_token,
+            "refresh_token": refresh_token,
             "token_type": "bearer",
             "user": {
                 "full_name": doctor.full_name,
@@ -157,14 +193,44 @@ async def login(request: Request, body: DoctorLogin, db: AsyncSession = Depends(
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh_token(doctor: Doctor = Depends(get_current_doctor)):
-    """Issue a fresh JWT for the currently authenticated doctor.
+async def refresh_token_endpoint(
+    body: RefreshTokenRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Issue a new access token and refresh token pair (rotation).
 
-    Call this before the current token expires to keep the session alive.
-    The old token remains valid until its own expiry — no revocation.
+    Accepts a refresh_token in the request body (no auth header required).
+    The old refresh token should be discarded by the client.
     """
-    new_token = create_access_token(data={"sub": str(doctor.id)})
-    return TokenResponse(access_token=new_token, token_type="bearer")
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired refresh token.",
+    )
+    try:
+        payload = verify_token(body.refresh_token)
+        if payload.get("type") != "refresh":
+            raise credentials_exception
+        doctor_id: str | None = payload.get("sub")
+        if doctor_id is None:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+
+    # Verify doctor still exists and is active
+    result = await db.execute(select(Doctor).where(Doctor.id == doctor_id))
+    doctor = result.scalar_one_or_none()
+    if doctor is None or not doctor.is_active:
+        raise credentials_exception
+
+    # Issue new token pair (rotation)
+    new_access = create_access_token(data={"sub": str(doctor.id)})
+    new_refresh = create_refresh_token(data={"sub": str(doctor.id)})
+
+    return TokenResponse(
+        access_token=new_access,
+        refresh_token=new_refresh,
+        token_type="bearer",
+    )
 
 
 @router.get("/me", response_model=DoctorResponse)
@@ -203,6 +269,84 @@ async def update_profile(
     return DoctorResponse.model_validate(doctor)
 
 
+# ---------------------------------------------------------------------------
+# Email Verification
+# ---------------------------------------------------------------------------
+
+
+@router.post("/verify-email")
+async def verify_email(
+    body: VerifyEmailRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Verify a doctor's email address using the verification token."""
+    result = await db.execute(
+        select(Doctor).where(Doctor.verification_token == body.token)
+    )
+    doctor = result.scalar_one_or_none()
+    if not doctor:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token.")
+
+    # Compare in a timezone-safe way (SQLite returns naive datetimes)
+    now_utc = datetime.now(timezone.utc)
+    token_expires = doctor.verification_token_expires
+    if token_expires and token_expires.tzinfo is None:
+        token_expires = token_expires.replace(tzinfo=timezone.utc)
+    if not token_expires or token_expires < now_utc:
+        # Clear expired token
+        doctor.verification_token = None
+        doctor.verification_token_expires = None
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Verification token has expired. Please request a new one.")
+
+    doctor.email_verified = True
+    doctor.verification_token = None
+    doctor.verification_token_expires = None
+    await db.commit()
+
+    log_audit(action="email_verified", actor_id=str(doctor.id), resource="auth", details={"email": doctor.email})
+
+    return {"message": "Email verified successfully."}
+
+
+@router.post("/resend-verification")
+@limiter.limit("3/15minutes")
+async def resend_verification(
+    request: Request,
+    body: ResendVerificationRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Resend verification email. Always returns success to prevent email enumeration."""
+    result = await db.execute(select(Doctor).where(Doctor.email == body.email))
+    doctor = result.scalar_one_or_none()
+
+    if doctor and not doctor.email_verified:
+        # Generate a new token
+        verification_token = secrets.token_urlsafe(48)
+        doctor.verification_token = verification_token
+        doctor.verification_token_expires = datetime.now(timezone.utc) + timedelta(seconds=_VERIFICATION_TOKEN_TTL)
+        await db.commit()
+
+        try:
+            from app.services.email_service import send_verification_email, email_service_configured
+            if email_service_configured():
+                await send_verification_email(
+                    email=doctor.email,
+                    name=doctor.full_name,
+                    token=verification_token,
+                )
+                logger.info("Verification email resent to %s", doctor.email)
+        except Exception as e:
+            logger.error("Failed to resend verification email: %s", e)
+
+    return {"message": "If an unverified account with that email exists, a verification link has been sent."}
+
+
+# ---------------------------------------------------------------------------
+# Password Reset
+# ---------------------------------------------------------------------------
+
+
 @router.post("/forgot-password")
 async def forgot_password(
     body: ForgotPasswordRequest,
@@ -215,7 +359,6 @@ async def forgot_password(
     if doctor:
         # Generate token and store in database (survives deploys and horizontal scaling)
         token = secrets.token_urlsafe(48)
-        from datetime import datetime, timezone, timedelta
         doctor.reset_token = token
         doctor.reset_token_expires = datetime.now(timezone.utc) + timedelta(seconds=_RESET_TOKEN_TTL)
         await db.commit()
@@ -228,7 +371,7 @@ async def forgot_password(
             if email_service_configured():
                 await send_password_reset_email(
                     email=doctor.email,
-                    name=doctor.clinic_name or doctor.name or "Doctor",
+                    name=doctor.clinic_name or doctor.full_name or "Doctor",
                     reset_token=token,
                 )
                 logger.info("Password reset email sent to %s", body.email)
@@ -249,7 +392,6 @@ async def reset_password(
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using a valid reset token."""
-    from datetime import datetime, timezone
     result = await db.execute(
         select(Doctor).where(Doctor.reset_token == body.token)
     )
@@ -326,7 +468,6 @@ async def get_integration_status(
     twilio_configured = bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN)
     whatsapp_server_ready = bool(settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID)
 
-    from datetime import datetime, timedelta, timezone
     from sqlalchemy import func
     from app.models.message_delivery import MessageDelivery
     whatsapp_problems = await db.scalar(

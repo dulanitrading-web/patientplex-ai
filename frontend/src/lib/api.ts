@@ -15,17 +15,20 @@ class ApiError extends Error {
 let _refreshing: Promise<string | null> | null = null;
 
 async function tryRefreshToken(): Promise<string | null> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("pp_token") : null;
-  if (!token) return null;
+  const refreshToken = typeof window !== "undefined" ? localStorage.getItem("pp_refresh_token") : null;
+  if (!refreshToken) return null;
   try {
     const res = await fetch(`${BASE_URL}/auth/refresh`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refreshToken }),
     });
     if (res.ok) {
       const data = await res.json();
       const newToken = data.access_token;
+      const newRefresh = data.refresh_token;
       localStorage.setItem("pp_token", newToken);
+      if (newRefresh) localStorage.setItem("pp_refresh_token", newRefresh);
       const isSecure = window.location.protocol === "https:";
       document.cookie = `pp_token=${newToken}; path=/; max-age=${60 * 60 * 24}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
       return newToken;
@@ -90,6 +93,7 @@ async function fetchWithAuth(
       }
       // Refresh failed — clear auth and redirect
       localStorage.removeItem("pp_token");
+      localStorage.removeItem("pp_refresh_token");
       document.cookie = "pp_token=; path=/; max-age=0";
       if (!window.location.pathname.startsWith("/login") && !window.location.pathname.startsWith("/signup")) {
         window.location.href = "/login?expired=1";
@@ -440,6 +444,31 @@ export async function updateProfile(data: {
 // Password Reset
 export async function requestPasswordReset(email: string) {
   const res = await fetchWithAuth("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+  return res.json();
+}
+
+export async function resetPassword(token: string, newPassword: string) {
+  const res = await fetchWithAuth("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+  return res.json();
+}
+
+// Email Verification
+export async function verifyEmail(token: string) {
+  const res = await fetchWithAuth("/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+  return res.json();
+}
+
+export async function resendVerification(email: string) {
+  const res = await fetchWithAuth("/auth/resend-verification", {
     method: "POST",
     body: JSON.stringify({ email }),
   });
