@@ -11,6 +11,13 @@ import {
   Target,
   BarChart3,
   ArrowRight,
+  Megaphone,
+  MessageCircle,
+  Footprints,
+  Globe,
+  Info,
+  LinkIcon,
+  AlertCircle,
 } from "lucide-react";
 import {
   getConversionFunnel,
@@ -18,6 +25,7 @@ import {
   getCampaignOverview,
   getAppointmentStats,
   getLeadStats,
+  getROIReport,
 } from "@/lib/api";
 
 /* Range-scoped data (all re-fetched whenever the selected range changes). */
@@ -76,6 +84,39 @@ interface AppointmentStats {
   by_treatment: Record<string, number>;
 }
 
+interface ROIChannel {
+  channel: string;
+  label: string;
+  connected: boolean;
+  last_sync: string | null;
+  spend_inr: number | null;
+  leads: number | null;
+  bookings: number | null;
+  visits: number | null;
+  revenue_inr: number | null;
+  roi_percent: number | null;
+  cost_per_lead_inr: number | null;
+  cost_per_booking_inr: number | null;
+  source_note: string;
+}
+
+interface ROITotals {
+  total_spend_inr: number;
+  total_leads: number;
+  total_bookings: number;
+  total_visits: number;
+  total_revenue_inr: number;
+  overall_roi_percent: number | null;
+}
+
+interface ROIReport {
+  period: { start: string; end: string; label: string };
+  channels: ROIChannel[];
+  totals: ROITotals;
+  data_source: string;
+  last_updated: string;
+}
+
 const PERIOD_OPTIONS = [
   { label: "7d", days: 7 },
   { label: "14d", days: 14 },
@@ -132,18 +173,20 @@ export default function AnalyticsPage() {
   const [campaigns, setCampaigns] = useState<CampaignOverview | null>(null);
   const [appointments, setAppointments] = useState<AppointmentStats | null>(null);
   const [leads, setLeads] = useState<LeadStatsResponse | null>(null);
+  const [roiReport, setRoiReport] = useState<ROIReport | null>(null);
   const requestId = useRef(0);
 
   const loadAnalytics = useCallback(async (rangeDays: number) => {
     const id = ++requestId.current;
     setLoading(true);
     const period = `${rangeDays}d`;
-    const [funnelRes, attrRes, campRes, apptRes, leadRes] = await Promise.allSettled([
+    const [funnelRes, attrRes, campRes, apptRes, leadRes, roiRes] = await Promise.allSettled([
       getConversionFunnel(rangeDays),
       getConversionAttribution(rangeDays),
       getCampaignOverview(),
       getAppointmentStats(rangeDays),
       getLeadStats(period),
+      getROIReport(period),
     ]);
     // A slower response for a previous range must not overwrite the current one.
     if (id !== requestId.current) return;
@@ -155,6 +198,7 @@ export default function AnalyticsPage() {
     setAppointments(valueOf<AppointmentStats>(apptRes, (v) => v.period_days === rangeDays));
     setLeads(valueOf<LeadStatsResponse>(leadRes, (v) => v.period === period));
     setCampaigns(valueOf<CampaignOverview>(campRes, (v) => typeof v.total_campaigns === "number"));
+    setRoiReport(valueOf<ROIReport>(roiRes, (v) => !!v.period && Array.isArray(v.channels)));
     setLoading(false);
   }, []);
 
@@ -273,6 +317,9 @@ export default function AnalyticsPage() {
           color="amber"
         />
       </div>
+
+      {/* ROI Report */}
+      <ROISection report={roiReport} rangeLabel={rangeLabel} />
 
       {/* Funnel + Attribution */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -406,6 +453,267 @@ export default function AnalyticsPage() {
   );
 }
 
+/* ---------- ROI Report Section ---------- */
+
+const CHANNEL_ICONS: Record<string, React.ReactNode> = {
+  google_ads: <Megaphone className="w-4 h-4" />,
+  meta_ads: <Megaphone className="w-4 h-4" />,
+  whatsapp: <MessageCircle className="w-4 h-4" />,
+  walk_in: <Footprints className="w-4 h-4" />,
+  booking_page: <Globe className="w-4 h-4" />,
+};
+
+const CHANNEL_COLORS: Record<string, string> = {
+  google_ads: "text-cyan-600 bg-cyan-50",
+  meta_ads: "text-violet-600 bg-violet-50",
+  whatsapp: "text-emerald-600 bg-emerald-50",
+  walk_in: "text-slate-600 bg-slate-50",
+  booking_page: "text-amber-600 bg-amber-50",
+};
+
+function ROISection({ report, rangeLabel }: { report: ROIReport | null; rangeLabel: string }) {
+  const [expandedNote, setExpandedNote] = useState<string | null>(null);
+
+  if (!report) {
+    return (
+      <div className="bg-white rounded-xl p-5 border border-slate-200">
+        <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-4">
+          <TrendingUp className="w-5 h-5 text-emerald-600" /> ROI by Channel
+          <span className="text-xs font-normal text-slate-500">{rangeLabel}</span>
+        </h3>
+        <div className="text-center py-8">
+          <AlertCircle className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+          <p className="text-slate-500 text-sm">ROI data could not be loaded.</p>
+        </div>
+      </div>
+    );
+  }
+
+  const { channels: roiChannels, totals, period } = report;
+
+  return (
+    <div className="bg-white rounded-xl p-5 border border-slate-200">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 mb-5">
+        <h3 className="font-semibold text-slate-900 flex items-center gap-2">
+          <TrendingUp className="w-5 h-5 text-emerald-600" /> ROI by Channel
+        </h3>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-500">
+            {period.label} ({period.start} to {period.end})
+          </span>
+          <span className="text-xs text-slate-400">|</span>
+          <span className="text-xs text-slate-400">Source: real database rows</span>
+        </div>
+      </div>
+
+      {/* Desktop table */}
+      <div className="hidden md:block overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-slate-200">
+              <th className="text-left py-3 px-2 text-slate-600 font-medium">Channel</th>
+              <th className="text-right py-3 px-2 text-slate-600 font-medium">Spend</th>
+              <th className="text-right py-3 px-2 text-slate-600 font-medium">Leads</th>
+              <th className="text-right py-3 px-2 text-slate-600 font-medium">Bookings</th>
+              <th className="text-right py-3 px-2 text-slate-600 font-medium">Visits</th>
+              <th className="text-right py-3 px-2 text-slate-600 font-medium">Revenue</th>
+              <th className="text-right py-3 px-2 text-slate-600 font-medium">ROI</th>
+              <th className="text-center py-3 px-2 text-slate-600 font-medium w-10"></th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {roiChannels.map((ch) => (
+              <tr key={ch.channel} className={`hover:bg-slate-50 ${!ch.connected ? "opacity-60" : ""}`}>
+                <td className="py-3 px-2">
+                  <div className="flex items-center gap-2">
+                    <div className={`p-1 rounded ${CHANNEL_COLORS[ch.channel] || "text-slate-600 bg-slate-50"}`}>
+                      {CHANNEL_ICONS[ch.channel] || <LinkIcon className="w-4 h-4" />}
+                    </div>
+                    <span className="font-medium text-slate-900">{ch.label}</span>
+                    {!ch.connected && (
+                      <span className="text-xs bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded">
+                        Not connected
+                      </span>
+                    )}
+                  </div>
+                </td>
+                <td className="py-3 px-2 text-right tabular-nums text-slate-700">
+                  {ch.spend_inr !== null ? `₹${fmtInr(ch.spend_inr)}` : "—"}
+                </td>
+                <td className="py-3 px-2 text-right tabular-nums text-slate-700">
+                  {ch.leads !== null ? fmtInr(ch.leads) : "—"}
+                </td>
+                <td className="py-3 px-2 text-right tabular-nums text-slate-700">
+                  {ch.bookings !== null ? fmtInr(ch.bookings) : "—"}
+                </td>
+                <td className="py-3 px-2 text-right tabular-nums text-slate-700">
+                  {ch.visits !== null ? fmtInr(ch.visits) : "—"}
+                </td>
+                <td className="py-3 px-2 text-right tabular-nums text-slate-700">
+                  {ch.revenue_inr !== null ? `₹${fmtInr(ch.revenue_inr)}` : "—"}
+                </td>
+                <td className="py-3 px-2 text-right tabular-nums font-semibold">
+                  <ROIBadge value={ch.roi_percent} />
+                </td>
+                <td className="py-3 px-2 text-center">
+                  <button
+                    onClick={() => setExpandedNote(expandedNote === ch.channel ? null : ch.channel)}
+                    className="text-slate-400 hover:text-slate-600 transition-colors"
+                    title={ch.source_note}
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {/* Totals row */}
+            <tr className="bg-slate-50 font-semibold">
+              <td className="py-3 px-2 text-slate-900">Total</td>
+              <td className="py-3 px-2 text-right tabular-nums text-slate-900">
+                {`₹${fmtInr(totals.total_spend_inr)}`}
+              </td>
+              <td className="py-3 px-2 text-right tabular-nums text-slate-900">
+                {fmtInr(totals.total_leads)}
+              </td>
+              <td className="py-3 px-2 text-right tabular-nums text-slate-900">
+                {fmtInr(totals.total_bookings)}
+              </td>
+              <td className="py-3 px-2 text-right tabular-nums text-slate-900">
+                {fmtInr(totals.total_visits)}
+              </td>
+              <td className="py-3 px-2 text-right tabular-nums text-slate-900">
+                {`₹${fmtInr(totals.total_revenue_inr)}`}
+              </td>
+              <td className="py-3 px-2 text-right tabular-nums">
+                <ROIBadge value={totals.overall_roi_percent} />
+              </td>
+              <td className="py-3 px-2"></td>
+            </tr>
+          </tbody>
+        </table>
+
+        {/* Expanded source note */}
+        {expandedNote && (
+          <div className="mt-2 p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs text-slate-600">
+            <span className="font-medium text-slate-700">Data source: </span>
+            {roiChannels.find((c) => c.channel === expandedNote)?.source_note}
+          </div>
+        )}
+      </div>
+
+      {/* Mobile cards */}
+      <div className="md:hidden space-y-3">
+        {roiChannels.map((ch) => (
+          <ROIChannelCard key={ch.channel} channel={ch} />
+        ))}
+        {/* Mobile totals card */}
+        <div className="bg-slate-50 rounded-lg p-4 border border-slate-200">
+          <div className="font-semibold text-slate-900 mb-3">Totals</div>
+          <div className="grid grid-cols-2 gap-2 text-sm">
+            <div>
+              <span className="text-slate-500">Spend</span>
+              <div className="font-semibold tabular-nums">{`₹${fmtInr(totals.total_spend_inr)}`}</div>
+            </div>
+            <div>
+              <span className="text-slate-500">Revenue</span>
+              <div className="font-semibold tabular-nums">{`₹${fmtInr(totals.total_revenue_inr)}`}</div>
+            </div>
+            <div>
+              <span className="text-slate-500">Bookings</span>
+              <div className="font-semibold tabular-nums">{fmtInr(totals.total_bookings)}</div>
+            </div>
+            <div>
+              <span className="text-slate-500">ROI</span>
+              <div><ROIBadge value={totals.overall_roi_percent} /></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ROIChannelCard({ channel: ch }: { channel: ROIChannel }) {
+  const [showNote, setShowNote] = useState(false);
+
+  return (
+    <div className={`rounded-lg p-4 border ${ch.connected ? "bg-white border-slate-200" : "bg-slate-50 border-slate-200"}`}>
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <div className={`p-1 rounded ${CHANNEL_COLORS[ch.channel] || "text-slate-600 bg-slate-50"}`}>
+            {CHANNEL_ICONS[ch.channel] || <LinkIcon className="w-4 h-4" />}
+          </div>
+          <span className="font-medium text-slate-900 text-sm">{ch.label}</span>
+        </div>
+        {!ch.connected ? (
+          <span className="text-xs bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded">Not connected</span>
+        ) : (
+          <ROIBadge value={ch.roi_percent} />
+        )}
+      </div>
+
+      {ch.connected ? (
+        <div className="grid grid-cols-3 gap-2 text-xs">
+          <div>
+            <span className="text-slate-500">Spend</span>
+            <div className="font-semibold tabular-nums">{ch.spend_inr !== null ? `₹${fmtInr(ch.spend_inr)}` : "—"}</div>
+          </div>
+          <div>
+            <span className="text-slate-500">Leads</span>
+            <div className="font-semibold tabular-nums">{ch.leads !== null ? fmtInr(ch.leads) : "—"}</div>
+          </div>
+          <div>
+            <span className="text-slate-500">Bookings</span>
+            <div className="font-semibold tabular-nums">{ch.bookings !== null ? fmtInr(ch.bookings) : "—"}</div>
+          </div>
+          <div>
+            <span className="text-slate-500">Visits</span>
+            <div className="font-semibold tabular-nums">{ch.visits !== null ? fmtInr(ch.visits) : "—"}</div>
+          </div>
+          <div>
+            <span className="text-slate-500">Revenue</span>
+            <div className="font-semibold tabular-nums">{ch.revenue_inr !== null ? `₹${fmtInr(ch.revenue_inr)}` : "—"}</div>
+          </div>
+          <div>
+            <span className="text-slate-500">CPL</span>
+            <div className="font-semibold tabular-nums">{ch.cost_per_lead_inr !== null ? `₹${fmtInr(ch.cost_per_lead_inr)}` : "—"}</div>
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-slate-500">{ch.source_note}</p>
+      )}
+
+      {ch.connected && (
+        <button
+          onClick={() => setShowNote(!showNote)}
+          className="mt-2 text-xs text-slate-400 hover:text-slate-600 flex items-center gap-1"
+        >
+          <Info className="w-3 h-3" /> {showNote ? "Hide" : "Show"} data source
+        </button>
+      )}
+      {showNote && (
+        <p className="mt-1 text-xs text-slate-500 bg-slate-50 rounded p-2">{ch.source_note}</p>
+      )}
+    </div>
+  );
+}
+
+function ROIBadge({ value }: { value: number | null }) {
+  if (value === null || value === undefined) {
+    return <span className="text-slate-400">{"—"}</span>;
+  }
+  const isPositive = value >= 0;
+  return (
+    <span
+      className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs font-semibold tabular-nums ${
+        isPositive ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+      }`}
+    >
+      {isPositive ? "+" : ""}{value.toFixed(1)}%
+    </span>
+  );
+}
+
 /* ---------- Sub-components ---------- */
 
 function KpiCard({
@@ -448,6 +756,13 @@ function CampaignRow({ label, value }: { label: string; value: string }) {
       <td className="py-2.5 px-2 text-right font-semibold text-slate-900 tabular-nums">{value}</td>
     </tr>
   );
+}
+
+/** Format a number with Indian locale conventions. */
+function fmtInr(n: number): string {
+  if (n >= 10000000) return (n / 10000000).toFixed(1) + " Cr";
+  if (n >= 100000) return (n / 100000).toFixed(1) + " L";
+  return n.toLocaleString("en-IN");
 }
 
 function fmt(n: number): string {
