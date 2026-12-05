@@ -35,6 +35,9 @@ columns = [
     ('twilio_phone_number', 'VARCHAR(20)'),
     ('reset_token', 'VARCHAR(100)'),
     ('reset_token_expires', 'TIMESTAMPTZ'),
+    ('email_verified', 'BOOLEAN DEFAULT FALSE'),
+    ('verification_token', 'VARCHAR(100)'),
+    ('verification_token_expires', 'TIMESTAMPTZ'),
 ]
 
 for col_name, col_type in columns:
