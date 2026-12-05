@@ -701,6 +701,11 @@ export async function getTreatmentAnalytics(days = 30) {
   return res.json();
 }
 
+export async function getROIReport(period = "30d") {
+  const res = await fetchWithAuth(`/analytics/roi?period=${period}`);
+  return res.json();
+}
+
 // Data initialization — seed clinic data for dashboard
 export async function initializeClinicData() {
   const res = await fetchWithAuth("/seed/initialize", { method: "POST" });
