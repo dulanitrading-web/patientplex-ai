@@ -5,6 +5,11 @@ from contextlib import asynccontextmanager
 import os
 import sqlalchemy as sa
 
+# --- Structured Logging (before anything else logs) ---
+from app.core.request_context import configure_logging, RequestIdMiddleware
+
+configure_logging(json_output=os.getenv("ENVIRONMENT", "development") != "development")
+
 # --- Sentry Error Tracking (must be before anything else) ---
 try:
     import sentry_sdk
@@ -181,6 +186,13 @@ async def lifespan(app: FastAPI):
         # Exception text can include the connection URL; log the type only.
         logger.error("Database connection failed (%s). Run 'alembic upgrade head' to initialize.", type(e).__name__)
 
+    # Credential health checks — warn on missing/expired secrets
+    try:
+        from app.core.credential_check import check_credentials
+        await check_credentials()
+    except Exception as e:
+        logger.error("Credential check failed (%s)", type(e).__name__)
+
     leadership = None
     if _scheduler_enabled():
         from app.core.job_lock import SchedulerLeadership
@@ -242,8 +254,11 @@ app.add_middleware(
     allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With", "X-Request-ID"],
 )
+
+# --- Request ID Middleware (runs inside CORS) ---
+app.add_middleware(RequestIdMiddleware)
 
 
 # --- Cache headers for read-only endpoints ---
