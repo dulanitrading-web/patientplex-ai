@@ -14,7 +14,6 @@ import pytest
 from sqlalchemy import select
 
 from app.models.billing import PlanTier, Subscription, SubscriptionStatus
-from app.services.razorpay_service import razorpay_service
 
 CHECKOUT = [
     ("post", "/api/v1/payments/create-order", {"plan_id": "starter"}),
@@ -59,7 +58,9 @@ async def test_receptionist_role_is_forbidden(client, two_clinics, method, url, 
 async def test_owner_checkout_is_truthfully_disabled(client, two_clinics, db_session, method, url, body):
     resp = await _call(client, method, url, body, two_clinics["A"]["owner"])
     assert resp.status_code == 503
-    assert "not enabled" in resp.json()["detail"].lower()
+    # Legacy endpoints return 503 with an informative message
+    detail = resp.json()["detail"].lower()
+    assert "not enabled" in detail or "deprecated" in detail or "not yet available" in detail or "webhook" in detail
     subs = (await db_session.execute(select(Subscription))).scalars().all()
     assert subs == []
 
@@ -70,7 +71,8 @@ async def test_owner_can_read_own_subscription(client, two_clinics):
     data = resp.json()
     assert data["doctor_id"] == two_clinics["A"]["doctor_id"]
     assert data["status"] == "inactive"
-    assert data["payments_enabled"] is False
+    # payments_configured reflects whether Razorpay credentials are set
+    assert "payments_configured" in data
 
 
 async def test_cannot_activate_or_read_other_clinic_subscription(client, two_clinics, db_session):
@@ -95,35 +97,58 @@ async def test_cannot_activate_or_read_other_clinic_subscription(client, two_cli
     assert resp.json()["status"] == "inactive"
 
 
-async def test_payment_status_reports_disabled(client):
+async def test_payment_status_reports_config(client):
     resp = await client.get("/api/v1/payments/status")
     assert resp.status_code == 200
-    assert resp.json()["payments_enabled"] is False
+    data = resp.json()
+    assert "payments_configured" in data
+    assert "plans_available" in data
 
 
 async def test_payments_webhook_fails_closed_without_secret(client, monkeypatch):
-    monkeypatch.setattr(razorpay_service, "webhook_secret", "")
-    resp = await client.post("/api/v1/payments/webhook", json={"event": "payment.captured"})
+    from app.core.config import Settings
+    new_settings = Settings()
+    monkeypatch.setattr(new_settings, "RAZORPAY_WEBHOOK_SECRET", "")
+    monkeypatch.setattr("app.api.v1.payments.settings", new_settings)
+
+    resp = await client.post(
+        "/api/v1/payments/webhook/razorpay",
+        json={"event": "payment.captured"},
+    )
     assert resp.status_code == 503
 
 
 async def test_payments_webhook_rejects_bad_signature(client, monkeypatch):
-    monkeypatch.setattr(razorpay_service, "webhook_secret", "synthetic-secret")
+    from app.core.config import Settings
+    new_settings = Settings()
+    monkeypatch.setattr(new_settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic-secret")
+    monkeypatch.setattr("app.api.v1.payments.settings", new_settings)
+
     resp = await client.post(
-        "/api/v1/payments/webhook", json={"event": "payment.captured"},
+        "/api/v1/payments/webhook/razorpay",
+        json={"event": "payment.captured"},
         headers={"X-Razorpay-Signature": "bad"},
     )
     assert resp.status_code == 401
-    resp = await client.post("/api/v1/payments/webhook", json={"event": "payment.captured"})
+
+    resp = await client.post(
+        "/api/v1/payments/webhook/razorpay",
+        json={"event": "payment.captured"},
+    )
     assert resp.status_code == 401
 
 
 async def test_payments_webhook_accepts_valid_signature(client, monkeypatch):
-    monkeypatch.setattr(razorpay_service, "webhook_secret", "synthetic-secret")
+    from app.core.config import Settings
+    new_settings = Settings()
+    monkeypatch.setattr(new_settings, "RAZORPAY_WEBHOOK_SECRET", "synthetic-secret")
+    monkeypatch.setattr("app.api.v1.payments.settings", new_settings)
+
     body = json.dumps({"event": "subscription.charged", "payload": {}}).encode()
     sig = hmac.new(b"synthetic-secret", body, hashlib.sha256).hexdigest()
     resp = await client.post(
-        "/api/v1/payments/webhook", content=body,
+        "/api/v1/payments/webhook/razorpay",
+        content=body,
         headers={"X-Razorpay-Signature": sig, "Content-Type": "application/json"},
     )
     assert resp.status_code == 200

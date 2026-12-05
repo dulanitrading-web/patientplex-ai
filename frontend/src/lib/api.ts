@@ -358,6 +358,35 @@ export async function startTrial() {
   return res.json();
 }
 
+// Payments — Razorpay subscription flow
+export async function getPaymentPlans() {
+  const res = await fetchWithAuth("/payments/plans");
+  return res.json();
+}
+
+export async function getPaymentSubscription() {
+  const res = await fetchWithAuth("/payments/subscription");
+  return res.json();
+}
+
+export async function createSubscription(planId: string) {
+  const res = await fetchWithAuth("/payments/subscribe", {
+    method: "POST",
+    body: JSON.stringify({ plan_id: planId }),
+  });
+  return res.json();
+}
+
+export async function cancelSubscription() {
+  const res = await fetchWithAuth("/payments/cancel", { method: "POST" });
+  return res.json();
+}
+
+export async function getPaymentStatus() {
+  const res = await fetchWithAuth("/payments/status");
+  return res.json();
+}
+
 // Integrations — connect ad accounts
 export async function connectGoogleAds() {
   const res = await fetchWithAuth("/integrations/google-ads/connect");

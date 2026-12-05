@@ -260,6 +260,39 @@ else:
     """)
     print('  ✓ index uq_appointments_staff_active_slot — OK')
 
+# Migration 014: Razorpay subscription payments
+# Add new columns to subscriptions table
+for col_name, col_type in [
+    ('cancel_at_period_end', 'BOOLEAN DEFAULT FALSE'),
+    ('grace_period_ends_at', 'TIMESTAMPTZ'),
+]:
+    cur.execute(f'ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS {col_name} {col_type}')
+    print(f'  ✓ subscriptions.{col_name} — OK')
+
+# Add razorpay_event_id to invoices for deduplication
+cur.execute('ALTER TABLE invoices ADD COLUMN IF NOT EXISTS razorpay_event_id VARCHAR(255)')
+print('  ✓ invoices.razorpay_event_id — OK')
+
+# Add paid_at to invoices
+cur.execute('ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ')
+print('  ✓ invoices.paid_at — OK')
+
+# Add SCALE to plan_tier_enum
+cur.execute("ALTER TYPE plan_tier_enum ADD VALUE IF NOT EXISTS 'SCALE'")
+print('  ✓ plan_tier_enum SCALE — OK')
+
+# Create processed_webhook_events table for idempotent webhook handling
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS processed_webhook_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        razorpay_event_id VARCHAR(255) NOT NULL UNIQUE,
+        event_type VARCHAR(100) NOT NULL,
+        processed_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+cur.execute('CREATE INDEX IF NOT EXISTS ix_processed_webhook_events_event_id ON processed_webhook_events (razorpay_event_id)')
+print('  ✓ processed_webhook_events table — OK')
+
 conn.commit()
 cur.close()
 conn.close()
