@@ -260,6 +260,58 @@ else:
     """)
     print('  ✓ index uq_appointments_staff_active_slot — OK')
 
+# Migration 014: Multi-clinic foundation — organizations layer
+cur.execute("""
+    DO $$
+    BEGIN
+        CREATE TYPE org_role_enum AS ENUM (
+            'OWNER', 'ADMIN', 'DOCTOR', 'RECEPTIONIST', 'MARKETING'
+        );
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END
+    $$;
+""")
+print('  ✓ org_role_enum — OK')
+
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS organizations (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name VARCHAR(255) NOT NULL,
+        slug VARCHAR(100) NOT NULL UNIQUE,
+        owner_doctor_id UUID NOT NULL REFERENCES doctors(id),
+        plan_name VARCHAR(50) DEFAULT 'free',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+print('  ✓ organizations table — OK')
+
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS organization_members (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        organization_id UUID NOT NULL REFERENCES organizations(id),
+        doctor_id UUID REFERENCES doctors(id),
+        user_email VARCHAR(255) NOT NULL,
+        role org_role_enum DEFAULT 'DOCTOR',
+        invited_at TIMESTAMPTZ DEFAULT NOW(),
+        accepted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+print('  ✓ organization_members table — OK')
+
+cur.execute('ALTER TABLE doctors ADD COLUMN IF NOT EXISTS organization_id UUID REFERENCES organizations(id)')
+print('  ✓ doctors.organization_id — OK')
+
+for idx_name, table, cols in [
+    ('ix_organizations_slug', 'organizations', 'slug'),
+    ('ix_organization_members_org_id', 'organization_members', 'organization_id'),
+    ('ix_organization_members_doctor_id', 'organization_members', 'doctor_id'),
+    ('ix_doctors_organization_id', 'doctors', 'organization_id'),
+]:
+    cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({cols})')
+    print(f'  ✓ index {idx_name} — OK')
+
 conn.commit()
 cur.close()
 conn.close()

@@ -654,6 +654,48 @@ export async function getSeedStatus() {
   return res.json();
 }
 
+// Organizations — multi-clinic management
+export async function getMyOrganization() {
+  const res = await fetchWithAuth("/organizations/mine");
+  return res.json();
+}
+
+export async function createOrganization(data: { name: string; slug?: string }) {
+  const res = await fetchWithAuth("/organizations", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function inviteOrgMember(data: { email: string; role: string }) {
+  const res = await fetchWithAuth("/organizations/invite", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function getOrgMembers() {
+  const res = await fetchWithAuth("/organizations/members");
+  return res.json();
+}
+
+export async function updateMemberRole(memberId: string, role: string) {
+  const res = await fetchWithAuth(`/organizations/members/${memberId}/role`, {
+    method: "PUT",
+    body: JSON.stringify({ role }),
+  });
+  return res.json();
+}
+
+export async function removeMember(memberId: string) {
+  const res = await fetchWithAuth(`/organizations/members/${memberId}`, {
+    method: "DELETE",
+  });
+  return res.json();
+}
+
 export { ApiError, fetchWithAuth };
 
 export interface WhatsAppDelivery {

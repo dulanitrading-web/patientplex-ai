@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -96,6 +96,11 @@ class Doctor(Base):
     # Public profile
     subdomain_slug: Mapped[str | None] = mapped_column(
         String(100), unique=True, nullable=True, index=True
+    )
+
+    # Organization (multi-clinic) — nullable for backwards compatibility
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(), ForeignKey("organizations.id"), nullable=True, index=True
     )
 
     # Account state
