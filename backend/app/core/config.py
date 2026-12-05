@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""  # For verifying Razorpay webhook signatures
+    # Razorpay Subscription plan IDs (created in Razorpay Dashboard)
+    RAZORPAY_PLAN_ID_STARTER: str = ""
+    RAZORPAY_PLAN_ID_GROWTH: str = ""
+    RAZORPAY_PLAN_ID_SCALE: str = ""
 
     # Field-level encryption for sensitive data (e.g. OAuth tokens)
     # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

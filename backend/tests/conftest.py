@@ -27,7 +27,7 @@ from app.models.doctor import Doctor  # noqa
 from app.models.conversation import Conversation, Appointment  # noqa
 from app.models.campaign import Campaign, AdPlatformSync  # noqa
 from app.models.call_log import CallLog, ConversionEvent  # noqa
-from app.models.billing import Subscription, Invoice  # noqa
+from app.models.billing import Subscription, Invoice, ProcessedWebhookEvent  # noqa
 from app.models.message_delivery import MessageDelivery  # noqa
 from app.models.patient import Patient  # noqa
 from app.models.clinic_staff import ClinicStaff  # noqa
