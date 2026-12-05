@@ -31,6 +31,7 @@ from app.models.billing import Subscription, Invoice, ProcessedWebhookEvent  # n
 from app.models.message_delivery import MessageDelivery  # noqa
 from app.models.patient import Patient  # noqa
 from app.models.clinic_staff import ClinicStaff  # noqa
+from app.models.organization import Organization, OrganizationMember  # noqa
 
 # SQLite in-memory — no PostgreSQL needed
 TEST_DB_URL = "sqlite+aiosqlite:///file::memory:?cache=shared&uri=true"
@@ -67,11 +68,17 @@ async def engine():
 
 @pytest_asyncio.fixture(autouse=True)
 async def _clean_tables(engine):
-    """Wipe all table data between tests for isolation."""
+    """Wipe all table data between tests for isolation.
+
+    Uses PRAGMA foreign_keys=OFF to handle circular FK constraints
+    (e.g. doctors <-> organizations) that prevent topological sorting.
+    """
     yield
     async with engine.begin() as conn:
+        await conn.execute(text("PRAGMA foreign_keys=OFF"))
         for table in reversed(Base.metadata.sorted_tables):
             await conn.execute(text(f"DELETE FROM {table.name}"))
+        await conn.execute(text("PRAGMA foreign_keys=ON"))
 
 
 @pytest_asyncio.fixture
