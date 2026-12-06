@@ -10,9 +10,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sqlalchemy import func, select
+
 from app.api.v1.auth import get_current_doctor
 from app.api.v1.integrations import _create_oauth_state, _verify_oauth_state
 from app.db.session import get_db
+from app.models.clinic_staff import ClinicStaff
 from app.models.doctor import Doctor
 from app.schemas.doctor import (
     DoctorOnboardingStep1,
@@ -257,3 +260,56 @@ async def complete_onboarding(
     await db.commit()
     await db.refresh(doctor)
     return DoctorResponse.model_validate(doctor)
+
+
+# ---------------------------------------------------------------------------
+# Setup status — checklist for onboarding-to-first-value
+# ---------------------------------------------------------------------------
+
+
+@router.get("/setup-status")
+async def setup_status(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Return the setup checklist status for the authenticated doctor.
+
+    Each flag checks real data so the frontend can show accurate progress.
+    All queries are scoped to the authenticated doctor's doctor_id.
+    """
+    account_created = True
+    profile_completed = bool(doctor.onboarding_completed)
+    whatsapp_connected = bool(doctor.whatsapp_verified)
+    calendar_connected = bool(doctor.google_calendar_connected)
+    treatments_added = bool(doctor.services and len(doctor.services) > 0)
+
+    # Check if any active staff members exist for this clinic
+    staff_count_result = await db.execute(
+        select(func.count(ClinicStaff.id)).where(
+            ClinicStaff.doctor_id == doctor.id,
+            ClinicStaff.is_active.is_(True),
+        )
+    )
+    staff_count = staff_count_result.scalar() or 0
+    staff_added = staff_count > 0
+
+    steps = [
+        account_created,
+        profile_completed,
+        whatsapp_connected,
+        calendar_connected,
+        treatments_added,
+        staff_added,
+    ]
+    completed_steps = sum(1 for s in steps if s)
+
+    return {
+        "account_created": account_created,
+        "profile_completed": profile_completed,
+        "whatsapp_connected": whatsapp_connected,
+        "calendar_connected": calendar_connected,
+        "treatments_added": treatments_added,
+        "staff_added": staff_added,
+        "completed_steps": completed_steps,
+        "total_steps": 6,
+    }

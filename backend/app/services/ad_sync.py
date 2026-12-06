@@ -229,18 +229,26 @@ async def _google_campaigns(client: httpx.AsyncClient, access_token: str, custom
         if not cid:
             continue
         m = metrics_by_id.get(cid, {})  # no metrics row in the window == no activity
+        g_impressions = int(m.get("impressions", 0) or 0)
+        g_clicks = int(m.get("clicks", 0) or 0)
+        # Google returns CTR as a decimal (0.0217 for 2.17%).
+        # Fall back to computing from clicks/impressions if the field is
+        # missing or zero despite having delivery data.
+        g_ctr = float(m.get("ctr", 0) or 0) * 100
+        if g_ctr == 0.0 and g_impressions > 0 and g_clicks > 0:
+            g_ctr = (g_clicks / g_impressions) * 100
         campaigns.append({
             "provider_id": cid,
             "name": camp.get("name") or f"Google Ads campaign {cid}",
             "status": _GOOGLE_STATUS.get(camp.get("status", "")),
             "campaign_type": _GOOGLE_TYPE.get(camp.get("advertisingChannelType", ""), "SEARCH"),
             "daily_budget": int(row.get("campaignBudget", {}).get("amountMicros", 0) or 0) / 1e6,
-            "impressions": int(m.get("impressions", 0) or 0),
-            "clicks": int(m.get("clicks", 0) or 0),
+            "impressions": g_impressions,
+            "clicks": g_clicks,
             "conversions": float(m.get("conversions", 0) or 0),
             "spend": int(m.get("costMicros", 0) or 0) / 1e6,
             "cpc": int(m.get("averageCpc", 0) or 0) / 1e6,
-            "ctr": float(m.get("ctr", 0) or 0) * 100,
+            "ctr": g_ctr,
         })
     return campaigns
 
@@ -374,6 +382,14 @@ async def _meta_fetch(doctor: Doctor, with_campaigns: bool) -> tuple[dict, list[
             float(a.get("value", 0) or 0) for a in (m.get("actions") or [])
             if a.get("action_type") in _META_CONVERSION_ACTIONS
         )
+        impressions = int(m.get("impressions", 0) or 0)
+        clicks = int(m.get("clicks", 0) or 0)
+        # Meta returns CTR as a percentage string (e.g. "2.17" for 2.17%).
+        # Fall back to computing from clicks/impressions if the field is
+        # missing or zero despite having delivery data.
+        raw_ctr = float(m.get("ctr", 0) or 0)
+        if raw_ctr == 0.0 and impressions > 0 and clicks > 0:
+            raw_ctr = (clicks / impressions) * 100
         campaigns.append({
             "provider_id": cid,
             "name": camp.get("name") or f"Meta campaign {cid}",
@@ -381,12 +397,12 @@ async def _meta_fetch(doctor: Doctor, with_campaigns: bool) -> tuple[dict, list[
             "campaign_type": _META_TYPE.get(camp.get("objective", ""), (camp.get("objective") or "META")[:50]),
             # Meta budgets are in the currency's minor unit (cents/paise)
             "daily_budget": int(camp.get("daily_budget") or 0) / 100,
-            "impressions": int(m.get("impressions", 0) or 0),
-            "clicks": int(m.get("clicks", 0) or 0),
+            "impressions": impressions,
+            "clicks": clicks,
             "conversions": conversions,
             "spend": float(m.get("spend", 0) or 0),
             "cpc": float(m.get("cpc", 0) or 0),
-            "ctr": float(m.get("ctr", 0) or 0),
+            "ctr": raw_ctr,
         })
     return account, campaigns, (since, until)
 
@@ -554,7 +570,12 @@ async def _upsert_campaigns(db: AsyncSession, doctor: Doctor, platform: str,
         row.conversions = int(round(item["conversions"]))
         row.spend = _round_money(item["spend"])
         row.cpc = round(item["cpc"], 2)
-        row.ctr = round(item["ctr"], 2)
+        # CTR stored as percentage; recompute from clicks/impressions if the
+        # source value is zero but delivery occurred (guards against API gaps).
+        ctr_value = item["ctr"]
+        if ctr_value == 0.0 and item["impressions"] > 0 and item["clicks"] > 0:
+            ctr_value = (item["clicks"] / item["impressions"]) * 100
+        row.ctr = round(ctr_value, 2)
         row.cost_per_conversion = round(item["spend"] / item["conversions"], 2) if item["conversions"] else 0.0
         row.last_synced_at = now
         row.error_message = None

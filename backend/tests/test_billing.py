@@ -8,11 +8,12 @@ async def test_list_plans(client):
     resp = await client.get("/api/v1/billing/plans")
     assert resp.status_code == 200
     plans = resp.json()["plans"]
-    assert len(plans) == 3  # STARTER, GROWTH, ENTERPRISE
+    assert len(plans) == 4  # STARTER, GROWTH, SCALE, ENTERPRISE
     # Verify pricing
     prices = {p["id"]: p["price_inr"] for p in plans}
     assert prices["STARTER"] == 9999
     assert prices["GROWTH"] == 24999
+    assert prices["SCALE"] == 4999
     assert prices["ENTERPRISE"] == 49999
 
 

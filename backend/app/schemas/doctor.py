@@ -66,10 +66,29 @@ class DoctorLogin(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """JWT token returned after successful authentication."""
+    """JWT tokens returned after successful authentication."""
 
     access_token: str
+    refresh_token: str = ""
     token_type: str = "bearer"
+
+
+class RefreshTokenRequest(BaseModel):
+    """Request body for token refresh."""
+
+    refresh_token: str
+
+
+class VerifyEmailRequest(BaseModel):
+    """Request body for email verification."""
+
+    token: str
+
+
+class ResendVerificationRequest(BaseModel):
+    """Request body for resending verification email."""
+
+    email: EmailStr
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +168,7 @@ class DoctorResponse(BaseModel):
     meta_ads_account_id: str | None = None
     twilio_phone_number: str | None = None
     subdomain_slug: str | None = None
+    email_verified: bool = False
     is_active: bool
     onboarding_step: int
     onboarding_completed: bool

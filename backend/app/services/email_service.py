@@ -247,4 +247,33 @@ async def send_password_reset_email(
     return await send_email(email, subject, html)
 
 
+async def send_verification_email(
+    email: str,
+    name: str,
+    token: str,
+) -> dict:
+    """Send email verification link after signup."""
+    from app.core.config import settings as _settings
+    verify_url = f"{_settings.FRONTEND_BASE_URL}/verify-email?token={token}"
+    subject = "Verify your PatientPlex email"
+    html = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px;">
+        <div style="border: 1px solid #e2e8f0; padding: 24px; border-radius: 12px;">
+            <div style="text-align: center; margin-bottom: 20px;">
+                <div style="display: inline-block; background: #10b981; color: white; width: 48px; height: 48px; border-radius: 50%; line-height: 48px; font-size: 24px;">&#9993;</div>
+            </div>
+            <h2 style="margin: 0 0 16px; color: #0f172a; font-size: 20px; text-align: center;">Verify Your Email</h2>
+            <p style="margin: 0 0 16px; color: #334155;">Hi {name},</p>
+            <p style="margin: 0 0 20px; color: #334155;">Welcome to PatientPlex AI! Please verify your email address to complete your registration:</p>
+            <div style="text-align: center; margin: 24px 0;">
+                <a href="{verify_url}" style="display: inline-block; background: #10b981; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 600;">Verify Email</a>
+            </div>
+            <p style="margin: 16px 0 0; color: #94a3b8; font-size: 13px;">This link expires in 24 hours. If you didn't create a PatientPlex account, ignore this email.</p>
+        </div>
+        <p style="text-align: center; margin: 16px 0 0; color: #94a3b8; font-size: 12px;">PatientPlex AI</p>
+    </div>
+    """
+    return await send_email(email, subject, html)
+
+
 email_service_configured = _is_configured
