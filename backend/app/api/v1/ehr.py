@@ -1,15 +1,20 @@
 """API routes for EHR, Calendar & Revenue Integration."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List, Dict
+from app.api.v1.auth import get_current_doctor
+from app.models.doctor import Doctor
 from app.services.ehr_integration import (
     EHRIntegration,
     Appointment,
     AppointmentStatus,
 )
 
-router = APIRouter(prefix="/ehr", tags=["EHR & Calendar"])
+router = APIRouter(
+    prefix="/ehr", tags=["EHR & Calendar"],
+    dependencies=[Depends(get_current_doctor)],
+)
 
 ehr = EHRIntegration()
 

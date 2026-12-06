@@ -43,15 +43,17 @@ async def get_attribution(
     return await tracker.get_source_attribution(doctor.id, days)
 
 
-@router.get("/patient/{phone}")
+@router.get("/patient")
 async def get_patient_journey(
-    phone: str,
+    phone: str = Query(..., description="Patient phone number"),
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
     """Complete journey of a specific patient.
 
     Shows every touchpoint from first ad click to last visit.
+    Phone number is passed as a query parameter (not in the URL path)
+    to avoid logging sensitive data in server access logs.
     """
     tracker = ConversionTracker(db)
     journey = await tracker.get_patient_journey(doctor.id, phone)

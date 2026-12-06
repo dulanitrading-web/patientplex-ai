@@ -49,17 +49,35 @@ function getStoredToken(): string | null {
   try { return localStorage.getItem("pp_token"); } catch { return null; }
 }
 
+function getStoredRefreshToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try { return localStorage.getItem("pp_refresh_token"); } catch { return null; }
+}
+
 function setStoredToken(token: string | null) {
   if (typeof window === "undefined") return;
   try {
     if (token) {
       localStorage.setItem("pp_token", token);
-      // Max-age matches JWT expiry (24 hours) — cookie should not outlive the token
       const isSecure = window.location.protocol === "https:";
-      document.cookie = `pp_token=${token}; path=/; max-age=${60 * 60 * 24}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
+      // Cookie lifetime matches REFRESH_TOKEN_EXPIRE_DAYS (7 days), not the
+      // short-lived access token (30 min). Middleware uses it only to decide
+      // "is this user logged in at all" — the API client handles refresh.
+      document.cookie = `pp_token=${token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
     } else {
       localStorage.removeItem("pp_token");
       document.cookie = "pp_token=; path=/; max-age=0";
+    }
+  } catch { /* storage unavailable */ }
+}
+
+function setStoredRefreshToken(refreshToken: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (refreshToken) {
+      localStorage.setItem("pp_refresh_token", refreshToken);
+    } else {
+      localStorage.removeItem("pp_refresh_token");
     }
   } catch { /* storage unavailable */ }
 }
@@ -106,20 +124,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => { refresh(); }, [refresh]);
 
-  // Auto-refresh token every 12 hours to prevent session expiry
+  // Auto-refresh tokens every 25 minutes (access token lives 30 min)
   useEffect(() => {
     if (!token) return;
-    const REFRESH_INTERVAL = 12 * 60 * 60 * 1000; // 12 hours
+    const REFRESH_INTERVAL = 25 * 60 * 1000; // 25 minutes
     const interval = setInterval(async () => {
+      const rt = getStoredRefreshToken();
+      if (!rt) return;
       try {
         const res = await fetch(`${API}/auth/refresh`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: rt }),
         });
         if (res.ok) {
           const data = await res.json();
           setStoredToken(data.access_token);
           setToken(data.access_token);
+          if (data.refresh_token) setStoredRefreshToken(data.refresh_token);
         }
       } catch {
         // Silent fail — will retry on next interval
@@ -140,6 +162,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const data = await res.json();
     setStoredToken(data.access_token);
+    setStoredRefreshToken(data.refresh_token || null);
     setToken(data.access_token);
     const doc = await fetchMe(data.access_token);
     setDoctor(doc);
@@ -162,6 +185,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const data = await res.json();
     setStoredToken(data.access_token);
+    setStoredRefreshToken(data.refresh_token || null);
     setToken(data.access_token);
     const doc = await fetchMe(data.access_token);
     setDoctor(doc);
@@ -170,6 +194,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     setStoredToken(null);
+    setStoredRefreshToken(null);
     setToken(null);
     setDoctor(null);
     router.push("/login");

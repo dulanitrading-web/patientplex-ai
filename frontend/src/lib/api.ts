@@ -15,17 +15,20 @@ class ApiError extends Error {
 let _refreshing: Promise<string | null> | null = null;
 
 async function tryRefreshToken(): Promise<string | null> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("pp_token") : null;
-  if (!token) return null;
+  const refreshToken = typeof window !== "undefined" ? localStorage.getItem("pp_refresh_token") : null;
+  if (!refreshToken) return null;
   try {
     const res = await fetch(`${BASE_URL}/auth/refresh`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refreshToken }),
     });
     if (res.ok) {
       const data = await res.json();
       const newToken = data.access_token;
+      const newRefresh = data.refresh_token;
       localStorage.setItem("pp_token", newToken);
+      if (newRefresh) localStorage.setItem("pp_refresh_token", newRefresh);
       const isSecure = window.location.protocol === "https:";
       document.cookie = `pp_token=${newToken}; path=/; max-age=${60 * 60 * 24}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
       return newToken;
@@ -90,6 +93,7 @@ async function fetchWithAuth(
       }
       // Refresh failed — clear auth and redirect
       localStorage.removeItem("pp_token");
+      localStorage.removeItem("pp_refresh_token");
       document.cookie = "pp_token=; path=/; max-age=0";
       if (!window.location.pathname.startsWith("/login") && !window.location.pathname.startsWith("/signup")) {
         window.location.href = "/login?expired=1";
@@ -358,6 +362,35 @@ export async function startTrial() {
   return res.json();
 }
 
+// Payments — Razorpay subscription flow
+export async function getPaymentPlans() {
+  const res = await fetchWithAuth("/payments/plans");
+  return res.json();
+}
+
+export async function getPaymentSubscription() {
+  const res = await fetchWithAuth("/payments/subscription");
+  return res.json();
+}
+
+export async function createSubscription(planId: string) {
+  const res = await fetchWithAuth("/payments/subscribe", {
+    method: "POST",
+    body: JSON.stringify({ plan_id: planId }),
+  });
+  return res.json();
+}
+
+export async function cancelSubscription() {
+  const res = await fetchWithAuth("/payments/cancel", { method: "POST" });
+  return res.json();
+}
+
+export async function getPaymentStatus() {
+  const res = await fetchWithAuth("/payments/status");
+  return res.json();
+}
+
 // Integrations — connect ad accounts
 export async function connectGoogleAds() {
   const res = await fetchWithAuth("/integrations/google-ads/connect");
@@ -440,6 +473,31 @@ export async function updateProfile(data: {
 // Password Reset
 export async function requestPasswordReset(email: string) {
   const res = await fetchWithAuth("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+  return res.json();
+}
+
+export async function resetPassword(token: string, newPassword: string) {
+  const res = await fetchWithAuth("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+  return res.json();
+}
+
+// Email Verification
+export async function verifyEmail(token: string) {
+  const res = await fetchWithAuth("/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+  return res.json();
+}
+
+export async function resendVerification(email: string) {
+  const res = await fetchWithAuth("/auth/resend-verification", {
     method: "POST",
     body: JSON.stringify({ email }),
   });
@@ -643,6 +701,11 @@ export async function getTreatmentAnalytics(days = 30) {
   return res.json();
 }
 
+export async function getROIReport(period = "30d") {
+  const res = await fetchWithAuth(`/analytics/roi?period=${period}`);
+  return res.json();
+}
+
 // Data initialization — seed clinic data for dashboard
 export async function initializeClinicData() {
   const res = await fetchWithAuth("/seed/initialize", { method: "POST" });
@@ -651,6 +714,48 @@ export async function initializeClinicData() {
 
 export async function getSeedStatus() {
   const res = await fetchWithAuth("/seed/status");
+  return res.json();
+}
+
+// Organizations — multi-clinic management
+export async function getMyOrganization() {
+  const res = await fetchWithAuth("/organizations/mine");
+  return res.json();
+}
+
+export async function createOrganization(data: { name: string; slug?: string }) {
+  const res = await fetchWithAuth("/organizations", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function inviteOrgMember(data: { email: string; role: string }) {
+  const res = await fetchWithAuth("/organizations/invite", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return res.json();
+}
+
+export async function getOrgMembers() {
+  const res = await fetchWithAuth("/organizations/members");
+  return res.json();
+}
+
+export async function updateMemberRole(memberId: string, role: string) {
+  const res = await fetchWithAuth(`/organizations/members/${memberId}/role`, {
+    method: "PUT",
+    body: JSON.stringify({ role }),
+  });
+  return res.json();
+}
+
+export async function removeMember(memberId: string) {
+  const res = await fetchWithAuth(`/organizations/members/${memberId}`, {
+    method: "DELETE",
+  });
   return res.json();
 }
 
@@ -672,5 +777,17 @@ export interface WhatsAppDelivery {
 
 export async function getWhatsAppDeliveries(problemsOnly = true): Promise<{ deliveries: WhatsAppDelivery[]; count: number }> {
   const res = await fetchWithAuth(`/whatsapp/deliveries?problems_only=${problemsOnly}&limit=50`);
+  return res.json();
+}
+
+// Setup checklist status
+export async function getSetupStatus() {
+  const res = await fetchWithAuth("/onboarding/setup-status");
+  return res.json();
+}
+
+// Usage meters
+export async function getUsage() {
+  const res = await fetchWithAuth("/billing/usage");
   return res.json();
 }

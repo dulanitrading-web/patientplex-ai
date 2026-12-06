@@ -1,25 +1,47 @@
-# PatientPlex AI — Render Infrastructure-as-Code
-# Deploy: Connect this repo to Render, it auto-detects render.yaml
+databases:
+  - name: patientplex-staging-db
+    plan: free
+    region: virginia
+    postgresMajorVersion: 16
+    databaseName: patientplex_staging
+    user: patientplex_staging
 
 services:
   - type: web
-    name: patientplex-ai-backend
+    name: patientplex-staging-api
     runtime: docker
-    dockerfilePath: backend/Dockerfile
-    dockerContext: backend
+    repo: https://github.com/dulanitrading-web/patientplex-ai
+    branch: staging/all-workstreams
+    region: virginia
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
     envVars:
       - key: DATABASE_URL
         fromDatabase:
-          name: patientplex-db
+          name: patientplex-staging-db
           property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
       - key: ENVIRONMENT
-        value: production
-    healthCheckPath: /health
-    plan: starter
-    region: singapore
+        value: staging
+      - key: AI_PROVIDER
+        value: anthropic
+      - key: FRONTEND_BASE_URL
+        value: https://patientplex-staging-web.onrender.com
 
-databases:
-  - name: patientplex-db
-    plan: starter
-    postgresMajorVersion: 16
-    region: singapore
+  - type: web
+    name: patientplex-staging-web
+    runtime: docker
+    repo: https://github.com/dulanitrading-web/patientplex-ai
+    branch: staging/all-workstreams
+    region: virginia
+    plan: free
+    rootDir: frontend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        value: https://patientplex-staging-api.onrender.com/api/v1

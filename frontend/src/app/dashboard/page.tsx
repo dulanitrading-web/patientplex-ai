@@ -43,6 +43,8 @@ import {
   getDashboardSummary,
   getLeadStats,
 } from "@/lib/api";
+import SetupChecklist from "@/components/setup-checklist";
+import UsageMeters from "@/components/usage-meters";
 
 /* ================================================================
    Types
@@ -430,13 +432,8 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* ── Welcome Checklist — shows until setup is complete ── */}
-      <WelcomeChecklist
-        hasCampaigns={hasCampaigns}
-        integrations={integrations}
-        onLaunch={handleLaunch}
-        launching={launching}
-      />
+      {/* ── Setup Checklist — shows until setup is complete ── */}
+      <SetupChecklist />
 
       {/* ── KPI Cards ── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -842,6 +839,9 @@ export default function DashboardPage() {
         </motion.div>
       </div>
 
+      {/* ── Usage Meters ── */}
+      <UsageMeters />
+
       {/* ── Conversion Tracking Warning ── */}
       {ad && hasCampaigns && ad.conversions === 0 && ad.spend > 0 && (
         <motion.div
@@ -1022,102 +1022,3 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-/* ── Welcome Checklist ── */
-
-function WelcomeChecklist({
-  hasCampaigns,
-  integrations,
-  onLaunch,
-  launching,
-}: {
-  hasCampaigns: boolean;
-  integrations: Record<string, { status: string }> | null;
-  onLaunch: () => void;
-  launching: boolean;
-}) {
-  const googleAdsOk = integrations?.google_ads?.status === "connected";
-  const calendarOk = integrations?.google_calendar?.status === "connected";
-  const whatsappOk = integrations?.whatsapp?.status === "connected";
-
-  const steps = [
-    { label: "Create your account", done: true, href: undefined as string | undefined },
-    { label: "Connect Google Ads", done: googleAdsOk, href: "/dashboard/settings" },
-    { label: "Connect Google Calendar", done: calendarOk, href: "/dashboard/settings" },
-    { label: "Set up WhatsApp", done: whatsappOk, href: "/dashboard/settings" },
-    { label: "Launch your first campaign", done: hasCampaigns, href: "/dashboard/campaigns" },
-  ];
-
-  const completed = steps.filter((s) => s.done).length;
-  const allDone = completed === steps.length;
-
-  if (allDone) return null;
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, delay: 0.1 }}
-      className="relative rounded-2xl border border-blue-200/60 bg-gradient-to-r from-blue-50/80 via-white to-violet-50/40 p-6 overflow-hidden shadow-sm"
-    >
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_right,rgba(59,130,246,0.06),transparent_60%)]" />
-      <div className="relative">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <Zap className="w-5 h-5 text-blue-600" /> Get started with PatientPlex
-            </h2>
-            <p className="text-sm text-slate-500 mt-0.5">
-              {completed} of {steps.length} steps completed
-            </p>
-          </div>
-          <div className="relative w-12 h-12">
-            <svg className="w-12 h-12 -rotate-90" viewBox="0 0 36 36">
-              <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                fill="none" stroke="#e2e8f0" strokeWidth="3" />
-              <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                fill="none" stroke="#3b82f6" strokeWidth="3"
-                strokeDasharray={`${(completed / steps.length) * 100}, 100`} strokeLinecap="round" />
-            </svg>
-            <span className="absolute inset-0 flex items-center justify-center text-xs font-bold text-slate-700">
-              {Math.round((completed / steps.length) * 100)}%
-            </span>
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          {steps.map((step) => (
-            <div key={step.label} className="flex items-center gap-3">
-              {step.done ? (
-                <CheckCircle2 className="w-5 h-5 text-blue-500 flex-shrink-0" />
-              ) : (
-                <Circle className="w-5 h-5 text-slate-300 flex-shrink-0" />
-              )}
-              {step.href && !step.done ? (
-                <Link href={step.href} className="text-sm text-blue-600 hover:text-blue-700 font-medium">
-                  {step.label} <ArrowRight className="w-3 h-3 inline ml-0.5" />
-                </Link>
-              ) : (
-                <span className={`text-sm ${step.done ? "text-slate-400 line-through" : "text-slate-700"}`}>
-                  {step.label}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {!hasCampaigns && googleAdsOk && (
-          <div className="mt-4 pt-4 border-t border-blue-200/50">
-            <button
-              onClick={onLaunch}
-              disabled={launching}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm transition-all whitespace-nowrap disabled:opacity-50 shadow-sm shadow-blue-200"
-            >
-              {launching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-              Launch Campaigns
-            </button>
-          </div>
-        )}
-      </div>
-    </motion.div>
-  );
-}

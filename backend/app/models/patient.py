@@ -48,6 +48,9 @@ class Patient(Base):
     # Tags for segmentation
     tags: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
 
+    # Set by the seed endpoint so purge tooling can identify synthetic rows.
+    is_seeded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+
     # WhatsApp marketing consent: set when the patient replies STOP. Automated
     # outreach (slot filler, win-back, review requests) skips opted-out patients.
     whatsapp_opt_out: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)

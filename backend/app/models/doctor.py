@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -48,6 +48,11 @@ class Doctor(Base):
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     reset_token: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     reset_token_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Email verification
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    verification_token: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    verification_token_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Clinic details
     clinic_logo: Mapped[str | None] = mapped_column(Text, nullable=True)  # Base64 data URI or URL
@@ -96,6 +101,11 @@ class Doctor(Base):
     # Public profile
     subdomain_slug: Mapped[str | None] = mapped_column(
         String(100), unique=True, nullable=True, index=True
+    )
+
+    # Organization (multi-clinic) — nullable for backwards compatibility
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(), ForeignKey("organizations.id"), nullable=True, index=True
     )
 
     # Account state
