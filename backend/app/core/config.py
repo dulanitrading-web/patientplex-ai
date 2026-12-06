@@ -179,6 +179,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _block_default_secret_key(self) -> "Settings":
+        # Render provides postgresql:// but SQLAlchemy async needs postgresql+asyncpg://
+        if self.DATABASE_URL.startswith("postgresql://"):
+            self.DATABASE_URL = self.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
         if (
             self.ENVIRONMENT != "development"
             and self.SECRET_KEY == "change-this-to-a-random-secret-key-in-production"
