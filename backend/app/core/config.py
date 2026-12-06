@@ -31,7 +31,8 @@ class Settings(BaseSettings):
     # JWT / Auth
     SECRET_KEY: str = "change-this-to-a-random-secret-key-in-production"
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30  # Short-lived access tokens
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # Google OAuth (Calendar integration)
     GOOGLE_CLIENT_ID: str = ""
@@ -75,8 +76,6 @@ class Settings(BaseSettings):
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_PHONE_NUMBER: str = ""
-    TWILIO_WHATSAPP_NUMBER: str = ""
-
     # Call handling
     CALL_PROVIDER: str = "exotel"  # "exotel" (India) or "twilio" (international)
     MISSED_CALL_WHATSAPP_DELAY_SECONDS: int = 30  # Wait before sending WhatsApp after missed call
@@ -93,6 +92,10 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""  # For verifying Razorpay webhook signatures
+    # Razorpay Subscription plan IDs (created in Razorpay Dashboard)
+    RAZORPAY_PLAN_ID_STARTER: str = ""
+    RAZORPAY_PLAN_ID_GROWTH: str = ""
+    RAZORPAY_PLAN_ID_SCALE: str = ""
 
     # Field-level encryption for sensitive data (e.g. OAuth tokens)
     # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -131,12 +134,10 @@ class Settings(BaseSettings):
     GOOGLE_ADS_LOGIN_CUSTOMER_ID: str = ""
     GOOGLE_ADS_WEBHOOK_SECRET: str = ""  # Shared secret for /webhooks/google-ads (x-webhook-secret header)
 
-    # Meta Marketing API
-    META_ACCESS_TOKEN: str = ""
-    META_AD_ACCOUNT_ID: str = ""
-
-    # Google My Business API
-    GOOGLE_GMB_API_KEY: str = ""
+    # Dead env vars removed (go-live audit): META_ACCESS_TOKEN,
+    # META_AD_ACCOUNT_ID, GOOGLE_GMB_API_KEY were defined but never read
+    # by any service. Per-clinic OAuth tokens on the Doctor model are used
+    # instead. TWILIO_WHATSAPP_NUMBER was also unused.
 
     # ChatGPT Ads — OpenAI Ads API key (scoped to one ad account, created in
     # OpenAI Ads Manager). Separate credential from OPENAI_API_KEY. Used only
@@ -178,6 +179,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _block_default_secret_key(self) -> "Settings":
+        # Render provides postgresql:// but SQLAlchemy async needs postgresql+asyncpg://
+        if self.DATABASE_URL.startswith("postgresql://"):
+            self.DATABASE_URL = self.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
         if (
             self.ENVIRONMENT != "development"
             and self.SECRET_KEY == "change-this-to-a-random-secret-key-in-production"

@@ -5,6 +5,11 @@ from contextlib import asynccontextmanager
 import os
 import sqlalchemy as sa
 
+# --- Structured Logging (before anything else logs) ---
+from app.core.request_context import configure_logging, RequestIdMiddleware
+
+configure_logging(json_output=os.getenv("ENVIRONMENT", "development") != "development")
+
 # --- Sentry Error Tracking (must be before anything else) ---
 try:
     import sentry_sdk
@@ -36,7 +41,7 @@ from app.api.v1 import (
     landing_pages, intelligence, calls, conversions, bookings, billing,
     marketing_brain, ml, webhooks, payments, signals, ehr, compliance,
     knowledge, google_my_business, ga4, seo, integrations, clinic_staff, ai_chat, patients,
-    notifications, public_booking, leads, seed, handoffs,
+    notifications, public_booking, leads, seed, handoffs, organizations,
 )
 from app.api.v1.agents_router import router as agents_router
 from app.core.config import settings
@@ -48,11 +53,35 @@ _testing = os.environ.get("TESTING", "").lower() == "true"
 
 
 def _get_real_client_ip(request: Request) -> str:
-    """Extract the real client IP from X-Forwarded-For (behind Render proxy)."""
+    """Extract the real client IP from behind Render's proxy.
+
+    Security: the leftmost X-Forwarded-For entry is client-supplied and
+    trivially spoofed to bypass rate limits. On Render (single proxy layer)
+    the LAST entry is what Render's own edge added -- the actual client IP.
+
+    If X-Forwarded-For has more than 2 entries it likely contains
+    client-injected values, so we take the rightmost non-private IP.
+    If nothing usable is found, fall back to request.client.host.
+    """
+    import ipaddress
+
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
-    return get_remote_address(request)
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if len(parts) == 1:
+            return parts[0]
+        # Walk from the right (proxy-appended entries) and return the
+        # first non-private IP, which is the real client IP.
+        for ip_str in reversed(parts):
+            try:
+                addr = ipaddress.ip_address(ip_str)
+                if not addr.is_private:
+                    return ip_str
+            except ValueError:
+                continue
+        # All entries were private or malformed; use the rightmost one.
+        return parts[-1]
+    return request.client.host if request.client else get_remote_address(request)
 
 
 limiter = Limiter(
@@ -181,6 +210,13 @@ async def lifespan(app: FastAPI):
         # Exception text can include the connection URL; log the type only.
         logger.error("Database connection failed (%s). Run 'alembic upgrade head' to initialize.", type(e).__name__)
 
+    # Credential health checks — warn on missing/expired secrets
+    try:
+        from app.core.credential_check import check_credentials
+        await check_credentials()
+    except Exception as e:
+        logger.error("Credential check failed (%s)", type(e).__name__)
+
     leadership = None
     if _scheduler_enabled():
         from app.core.job_lock import SchedulerLeadership
@@ -242,8 +278,11 @@ app.add_middleware(
     allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With", "X-Request-ID"],
 )
+
+# --- Request ID Middleware (runs inside CORS) ---
+app.add_middleware(RequestIdMiddleware)
 
 
 # --- Cache headers for read-only endpoints ---
@@ -309,6 +348,7 @@ app.include_router(public_booking.router, prefix=settings.API_V1_PREFIX)
 app.include_router(leads.router, prefix=settings.API_V1_PREFIX)
 app.include_router(handoffs.router, prefix=settings.API_V1_PREFIX)
 app.include_router(seed.router, prefix=settings.API_V1_PREFIX)
+app.include_router(organizations.router, prefix=settings.API_V1_PREFIX)
 
 # AI Agents — list, trigger, monitor
 app.include_router(agents_router, prefix=settings.API_V1_PREFIX)

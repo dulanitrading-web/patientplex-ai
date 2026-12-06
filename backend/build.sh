@@ -35,6 +35,9 @@ columns = [
     ('twilio_phone_number', 'VARCHAR(20)'),
     ('reset_token', 'VARCHAR(100)'),
     ('reset_token_expires', 'TIMESTAMPTZ'),
+    ('email_verified', 'BOOLEAN DEFAULT FALSE'),
+    ('verification_token', 'VARCHAR(100)'),
+    ('verification_token_expires', 'TIMESTAMPTZ'),
 ]
 
 for col_name, col_type in columns:
@@ -259,6 +262,98 @@ else:
         WHERE staff_id IS NOT NULL AND status IN ('CONFIRMED', 'REMINDED')
     """)
     print('  ✓ index uq_appointments_staff_active_slot — OK')
+
+# Migration 014: Razorpay subscription payments
+# Add new columns to subscriptions table
+for col_name, col_type in [
+    ('cancel_at_period_end', 'BOOLEAN DEFAULT FALSE'),
+    ('grace_period_ends_at', 'TIMESTAMPTZ'),
+]:
+    cur.execute(f'ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS {col_name} {col_type}')
+    print(f'  ✓ subscriptions.{col_name} — OK')
+
+# Add razorpay_event_id to invoices for deduplication
+cur.execute('ALTER TABLE invoices ADD COLUMN IF NOT EXISTS razorpay_event_id VARCHAR(255)')
+print('  ✓ invoices.razorpay_event_id — OK')
+
+# Add paid_at to invoices
+cur.execute('ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ')
+print('  ✓ invoices.paid_at — OK')
+
+# Add SCALE to plan_tier_enum
+cur.execute("ALTER TYPE plan_tier_enum ADD VALUE IF NOT EXISTS 'SCALE'")
+print('  ✓ plan_tier_enum SCALE — OK')
+
+# Create processed_webhook_events table for idempotent webhook handling
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS processed_webhook_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        razorpay_event_id VARCHAR(255) NOT NULL UNIQUE,
+        event_type VARCHAR(100) NOT NULL,
+        processed_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+cur.execute('CREATE INDEX IF NOT EXISTS ix_processed_webhook_events_event_id ON processed_webhook_events (razorpay_event_id)')
+print('  ✓ processed_webhook_events table — OK')
+
+# Migration 015: Multi-clinic foundation — organizations layer
+cur.execute("""
+    DO $$
+    BEGIN
+        CREATE TYPE org_role_enum AS ENUM (
+            'OWNER', 'ADMIN', 'DOCTOR', 'RECEPTIONIST', 'MARKETING'
+        );
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END
+    $$;
+""")
+print('  ✓ org_role_enum — OK')
+
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS organizations (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name VARCHAR(255) NOT NULL,
+        slug VARCHAR(100) NOT NULL UNIQUE,
+        owner_doctor_id UUID NOT NULL REFERENCES doctors(id),
+        plan_name VARCHAR(50) DEFAULT 'free',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+print('  ✓ organizations table — OK')
+
+cur.execute("""
+    CREATE TABLE IF NOT EXISTS organization_members (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        organization_id UUID NOT NULL REFERENCES organizations(id),
+        doctor_id UUID REFERENCES doctors(id),
+        user_email VARCHAR(255) NOT NULL,
+        role org_role_enum DEFAULT 'DOCTOR',
+        invited_at TIMESTAMPTZ DEFAULT NOW(),
+        accepted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+""")
+print('  ✓ organization_members table — OK')
+
+cur.execute('ALTER TABLE doctors ADD COLUMN IF NOT EXISTS organization_id UUID REFERENCES organizations(id)')
+print('  ✓ doctors.organization_id — OK')
+
+for idx_name, table, cols in [
+    ('ix_organizations_slug', 'organizations', 'slug'),
+    ('ix_organization_members_org_id', 'organization_members', 'organization_id'),
+    ('ix_organization_members_doctor_id', 'organization_members', 'doctor_id'),
+    ('ix_doctors_organization_id', 'doctors', 'organization_id'),
+]:
+    cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({cols})')
+    print(f'  ✓ index {idx_name} — OK')
+
+# Migration 016: Add is_seeded flag to patients for purge tooling,
+# and is_active to doctors for account deletion.
+cur.execute("ALTER TABLE patients ADD COLUMN IF NOT EXISTS is_seeded BOOLEAN NOT NULL DEFAULT FALSE")
+print('  ✓ patients.is_seeded — OK')
+cur.execute("ALTER TABLE doctors ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE")
+print('  ✓ doctors.is_active — OK')
 
 conn.commit()
 cur.close()

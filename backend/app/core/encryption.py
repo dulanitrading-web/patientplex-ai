@@ -31,21 +31,38 @@ def get_fernet():
 
 
 def encrypt_value(value: str) -> str:
-    """Encrypt a string. Returns base64 ciphertext, or plaintext in dev without key."""
+    """Encrypt a string. Returns base64 ciphertext.
+
+    In production (ENVIRONMENT != "development"), raises RuntimeError when
+    ENCRYPTION_KEY is not set so OAuth tokens are never stored unencrypted.
+    In development, falls back to plaintext with a warning.
+    """
     if not value:
         return value
     f = get_fernet()
     if not f:
+        if settings.ENVIRONMENT != "development":
+            raise RuntimeError(
+                "ENCRYPTION_KEY is required in production. "
+                "Generate one: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            )
         return value
     return f.encrypt(value.encode()).decode()
 
 
 def decrypt_value(value: str) -> str:
-    """Decrypt a string. Handles pre-encryption plaintext gracefully (encrypt-on-read)."""
+    """Decrypt a string. Handles pre-encryption plaintext gracefully (encrypt-on-read).
+
+    In production, raises RuntimeError when ENCRYPTION_KEY is not set.
+    """
     if not value:
         return value
     f = get_fernet()
     if not f:
+        if settings.ENVIRONMENT != "development":
+            raise RuntimeError(
+                "ENCRYPTION_KEY is required in production to decrypt stored tokens."
+            )
         return value
     try:
         return f.decrypt(value.encode()).decode()

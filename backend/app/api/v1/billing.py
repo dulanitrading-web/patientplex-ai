@@ -3,17 +3,21 @@
 import hashlib
 import hmac
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor, require_billing_role
 from app.core.audit import log_audit
 from app.core.config import settings
 from app.db.session import get_db
-from app.models.billing import PLAN_CONFIG, PlanTier
+from app.models.billing import PLAN_CONFIG, PlanTier, Subscription
+from app.models.conversation import Appointment
 from app.models.doctor import Doctor
+from app.models.patient import Patient
 from app.services.billing_service import BillingService
 
 logger = logging.getLogger(__name__)
@@ -162,3 +166,79 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
     )
     logger.info("Razorpay webhook: event=%s result=%s", event, result)
     return {"status": "ok", **result}
+
+
+# Per-plan limits not already in PLAN_CONFIG
+_PATIENT_LIMITS = {
+    PlanTier.FREE_TRIAL: 50,
+    PlanTier.STARTER: 100,
+    PlanTier.GROWTH: 500,
+    PlanTier.ENTERPRISE: -1,  # unlimited
+}
+
+_APPOINTMENT_LIMITS = {
+    PlanTier.FREE_TRIAL: 100,
+    PlanTier.STARTER: 200,
+    PlanTier.GROWTH: 1000,
+    PlanTier.ENTERPRISE: -1,
+}
+
+
+def _usage_bucket(used: int, limit: int) -> dict:
+    unlimited = limit < 0
+    return {
+        "used": used,
+        "limit": None if unlimited else limit,
+        "unlimited": unlimited,
+    }
+
+
+@router.get("/usage")
+async def get_usage(
+    doctor: Doctor = Depends(get_current_doctor),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return current usage counts against plan limits.
+
+    All queries are scoped to the authenticated doctor's doctor_id.
+    """
+    # Determine plan tier from subscription
+    sub_result = await db.execute(
+        select(Subscription).where(Subscription.doctor_id == doctor.id)
+    )
+    sub = sub_result.scalar_one_or_none()
+    plan = sub.plan if sub else PlanTier.FREE_TRIAL
+    plan_config = PLAN_CONFIG.get(plan, PLAN_CONFIG[PlanTier.FREE_TRIAL])
+
+    # Patient count
+    patients_result = await db.execute(
+        select(func.count(Patient.id)).where(Patient.doctor_id == doctor.id)
+    )
+    patients_count = patients_result.scalar() or 0
+
+    # Appointments this month
+    now = datetime.now(timezone.utc)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    appts_result = await db.execute(
+        select(func.count(Appointment.id)).where(
+            Appointment.doctor_id == doctor.id,
+            Appointment.created_at >= month_start,
+        )
+    )
+    appointments_this_month = appts_result.scalar() or 0
+
+    # WhatsApp / AI conversations this month (tracked on the subscription row)
+    wa_used = sub.conversations_this_month if sub else 0
+
+    # Limits
+    patient_limit = _PATIENT_LIMITS.get(plan, 50)
+    appointment_limit = _APPOINTMENT_LIMITS.get(plan, 100)
+    wa_limit = plan_config.get("max_conversations", 50)
+
+    return {
+        "patients": _usage_bucket(patients_count, patient_limit),
+        "appointments_this_month": _usage_bucket(appointments_this_month, appointment_limit),
+        "whatsapp_messages_this_month": _usage_bucket(wa_used, wa_limit),
+        "ai_conversations_this_month": _usage_bucket(wa_used, wa_limit),
+        "plan": plan.value,
+    }

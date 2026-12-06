@@ -1,10 +1,13 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
 import {
   Loader2,
   Search,
   User,
+  Users,
+  UserPlus,
   Phone,
   MessageCircle,
   Calendar,
@@ -189,6 +192,30 @@ export default function PatientsPage() {
     return (
       <div className="flex items-center justify-center py-20">
         <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
+      </div>
+    );
+  }
+
+  if (!loadError && patients.length === 0) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Patient CRM</h1>
+          <p className="text-sm text-slate-600 mt-0.5">Manage your patients</p>
+        </div>
+        <div className="bg-slate-50/80 rounded-2xl border border-slate-200 p-12 text-center max-w-lg mx-auto">
+          <Users className="w-12 h-12 text-slate-300 mx-auto mb-4" />
+          <h2 className="text-lg font-semibold text-slate-700 mb-2">No patients yet</h2>
+          <p className="text-sm text-slate-500 mb-6">
+            Your patient list will appear here. Patients are added when they book through your booking page or when you add them manually.
+          </p>
+          <Link
+            href="/dashboard/appointments"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-medium text-sm transition-colors shadow-sm"
+          >
+            <UserPlus className="w-4 h-4" /> Add First Patient
+          </Link>
+        </div>
       </div>
     );
   }

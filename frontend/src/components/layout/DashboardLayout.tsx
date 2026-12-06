@@ -6,7 +6,7 @@ import clsx from "clsx";
 import {
   LayoutDashboard, BarChart3, Calendar, MessageCircle, Globe,
   Phone, TrendingUp, Settings, CreditCard, LogOut, Menu, X, Users,
-  MapPin, LineChart, Search, Stethoscope, ChevronDown,
+  MapPin, LineChart, Search, Stethoscope, ChevronDown, Building2,
 } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "@/context/auth";
@@ -55,6 +55,7 @@ const NAV_SECTIONS = [
   {
     label: "",
     items: [
+      { href: "/dashboard/organization", label: "Organization", icon: Building2 },
       { href: "/dashboard/billing", label: "Billing", icon: CreditCard },
       { href: "/dashboard/settings", label: "Settings", icon: Settings },
     ],
