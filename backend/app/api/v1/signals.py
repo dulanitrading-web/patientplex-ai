@@ -137,8 +137,8 @@ async def get_funnel_metrics(clinic_id: str, doctor: Doctor = Depends(get_curren
 
 
 @router.get("/types")
-async def list_signal_types():
-    """List all available signal types and platforms."""
+async def list_signal_types(doctor: Doctor = Depends(get_current_doctor)):
+    """List all available signal types and platforms (requires auth)."""
     return {
         "signal_types": [s.value for s in SignalType],
         "platforms": [p.value for p in Platform],

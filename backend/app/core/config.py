@@ -190,7 +190,12 @@ class Settings(BaseSettings):
                 "SECRET_KEY must be changed from the default value in non-development environments. "
                 "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
             )
-        if not self.ENCRYPTION_KEY:
+        if not self.ENCRYPTION_KEY and self.ENVIRONMENT == "production":
+            raise ValueError(
+                "ENCRYPTION_KEY must be set in production — OAuth tokens would be stored unencrypted. "
+                "Generate one with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            )
+        elif not self.ENCRYPTION_KEY:
             _config_logger.warning(
                 "ENCRYPTION_KEY is not set — OAuth tokens will be stored unencrypted. "
                 "Generate one with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""

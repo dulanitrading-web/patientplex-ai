@@ -11,7 +11,7 @@ import {
 import {
   getCampaigns, pauseCampaign, resumeCampaign, launchCampaigns,
   getAIIntelligence, updateCampaignBudget, updateCampaignKeywords,
-  getCampaignDetail,
+  getCampaignDetail, getIntegrationStatus,
 } from "@/lib/api";
 
 interface Campaign {
@@ -145,7 +145,27 @@ export default function CampaignsPage() {
   async function handleLaunch() {
     setLoading(true);
     try {
-      await launchCampaigns(["GOOGLE", "META", "CHATGPT", "WHATSAPP"]);
+      // Only launch on platforms that are actually connected
+      const connectedPlatforms: string[] = [];
+      try {
+        const integrations = await getIntegrationStatus();
+        if (integrations?.google_ads?.status === "connected" || integrations?.google_ads?.status === "ready") {
+          connectedPlatforms.push("GOOGLE");
+        }
+        if (integrations?.meta_ads?.status === "connected" || integrations?.meta_ads?.status === "ready") {
+          connectedPlatforms.push("META");
+        }
+      } catch {
+        // Could not check — fall through
+      }
+      // WhatsApp is always available if the backend is running
+      connectedPlatforms.push("WHATSAPP");
+      if (connectedPlatforms.length <= 1) {
+        // Only WhatsApp — warn about no ad platforms
+        const proceed = confirm("No ad platforms (Google Ads / Meta Ads) are connected. Launch with WhatsApp only?");
+        if (!proceed) return;
+      }
+      await launchCampaigns(connectedPlatforms);
       await loadCampaigns();
     } finally {
       setLoading(false);

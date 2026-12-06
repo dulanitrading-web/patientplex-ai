@@ -3,12 +3,16 @@ Compliance API routes — validate ads, messages, and data handling
 against NMC, DPDP, and ASCI rules before going live.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict
+from app.api.v1.auth import get_current_doctor
 from app.services.compliance_checker import ComplianceChecker
 
-router = APIRouter(prefix="/compliance", tags=["Compliance"])
+router = APIRouter(
+    prefix="/compliance", tags=["Compliance"],
+    dependencies=[Depends(get_current_doctor)],
+)
 
 checker = ComplianceChecker()
 
