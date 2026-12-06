@@ -446,12 +446,18 @@ export default function AppointmentsPage() {
           <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
         </div>
       ) : appointments.length === 0 ? (
-        <div className="bg-white rounded-xl p-8 text-center border border-slate-200">
-          <Calendar className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          <p className="text-slate-500 text-sm">No appointments found.</p>
+        <div className="bg-slate-50/80 rounded-2xl border border-slate-200 p-10 text-center max-w-lg mx-auto">
+          <Calendar className="w-12 h-12 text-slate-300 mx-auto mb-4" />
+          <h2 className="text-lg font-semibold text-slate-700 mb-2">No appointments yet</h2>
+          <p className="text-sm text-slate-500 mb-6">
+            Share your booking page link to start receiving bookings, or log a walk-in appointment manually.
+          </p>
           {!showBooking && (
-            <button onClick={() => setShowBooking(true)} className="mt-3 text-sm text-emerald-600 hover:text-emerald-700 font-medium">
-              + Log your first appointment
+            <button
+              onClick={() => setShowBooking(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-medium text-sm transition-colors shadow-sm"
+            >
+              <Plus className="w-4 h-4" /> Log First Appointment
             </button>
           )}
         </div>
