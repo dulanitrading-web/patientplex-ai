@@ -1552,13 +1552,31 @@ export default function LandingPage() {
                 <div className="inline-flex items-center gap-1.5 text-xs text-slate-400">{"🇮🇳"} Made in India</div>
               </div>
               {[
-                { title: "Product", links: ["Features", "Pricing", "Integrations", "API", "Status Page"] },
-                { title: "For Clinics", links: ["Dental Marketing", "Dermatology Marketing", "Multi-Location", "Case Studies"] },
-                { title: "Resources", links: ["Blog", "Documentation", "API Reference", "Help Center"] },
-                { title: "Company", links: ["About", "Careers", "Contact", "Partners"] },
-                { title: "Legal", links: ["Privacy Policy", "Terms of Service", "Security", "DPDP Compliance"] },
+                { title: "Product", links: [
+                  { label: "Features", href: "/#features" },
+                  { label: "Pricing", href: "/#pricing" },
+                  { label: "Integrations", href: "/#features" },
+                  { label: "API Docs", href: "https://patientplex-ai-g7ce.onrender.com/docs" },
+                ] },
+                { title: "For Clinics", links: [
+                  { label: "Dental Marketing", href: "/signup" },
+                  { label: "Dermatology Marketing", href: "/signup" },
+                  { label: "Multi-Location", href: "/signup" },
+                ] },
+                { title: "Resources", links: [
+                  { label: "Documentation", href: "https://patientplex-ai-g7ce.onrender.com/docs" },
+                  { label: "Help Center", href: "mailto:hello@patientplex.ai" },
+                ] },
+                { title: "Company", links: [
+                  { label: "About", href: "/about" },
+                  { label: "Contact", href: "mailto:hello@patientplex.ai" },
+                ] },
+                { title: "Legal", links: [
+                  { label: "Privacy Policy", href: "/privacy" },
+                  { label: "Terms of Service", href: "/terms" },
+                ] },
               ].map((col, i) => (
-                <div key={i}><h4 className="text-sm font-bold text-slate-900 mb-4">{col.title}</h4><ul className="space-y-2.5">{col.links.map((l,j) => <li key={j}><a href="#" className="text-sm text-slate-500 hover:text-slate-700 transition-colors">{l}</a></li>)}</ul></div>
+                <div key={i}><h4 className="text-sm font-bold text-slate-900 mb-4">{col.title}</h4><ul className="space-y-2.5">{col.links.map((l,j) => <li key={j}><a href={l.href} className="text-sm text-slate-500 hover:text-slate-700 transition-colors">{l.label}</a></li>)}</ul></div>
               ))}
               <div>
                 <h4 className="text-sm font-bold text-slate-900 mb-4">Connect</h4>
@@ -1571,7 +1589,7 @@ export default function LandingPage() {
                     <a key={j} href="#" className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-700 transition-all">{icon}</a>
                   ))}
                 </div>
-                <a href="#" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 transition-colors"><Mail className="w-3.5 h-3.5" /> hello@patientplex.ai</a>
+                <a href="mailto:hello@patientplex.ai" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 transition-colors"><Mail className="w-3.5 h-3.5" /> hello@patientplex.ai</a>
               </div>
             </div>
             <div className="pt-8 border-t border-slate-200 text-center">

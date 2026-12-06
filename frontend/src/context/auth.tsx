@@ -60,7 +60,10 @@ function setStoredToken(token: string | null) {
     if (token) {
       localStorage.setItem("pp_token", token);
       const isSecure = window.location.protocol === "https:";
-      document.cookie = `pp_token=${token}; path=/; max-age=${60 * 60 * 24}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
+      // Cookie lifetime matches REFRESH_TOKEN_EXPIRE_DAYS (7 days), not the
+      // short-lived access token (30 min). Middleware uses it only to decide
+      // "is this user logged in at all" — the API client handles refresh.
+      document.cookie = `pp_token=${token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax${isSecure ? "; Secure" : ""}`;
     } else {
       localStorage.removeItem("pp_token");
       document.cookie = "pp_token=; path=/; max-age=0";
