@@ -105,14 +105,23 @@ async def test_booking_rate_limit_disabled_in_test_mode(client: AsyncClient, onb
     while target.weekday() == 6:
         target += timedelta(days=1)
 
+    # Use actual available slots so clinic hours and breaks cannot invalidate the test.
+    availability = await client.get(
+        f"/api/v1/public/book/{slug}/availability",
+        params={"date": target.isoformat()},
+    )
+    assert availability.status_code == 200
+    slots = [slot["time"] for slot in availability.json()["slots"] if slot["available"]]
+    assert len(set(slots)) >= 6, "Test clinic must offer six distinct available slots"
+
     # Fire 6 requests in a row — all should succeed because rate limiter is off
-    for i in range(6):
+    for i, slot_time in enumerate(list(dict.fromkeys(slots))[:6]):
         resp = await client.post(f"/api/v1/public/book/{slug}/book", json={
             "patient_name": f"Patient {i}",
             "patient_phone": f"+9199000000{i:02d}",
             "treatment": "Cleaning",
             "date": target.isoformat(),
-            "time": f"{10 + i}:00",
+            "time": slot_time,
         })
         assert resp.status_code == 200, f"Request {i} failed: {resp.text}"
 
