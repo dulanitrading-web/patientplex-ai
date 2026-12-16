@@ -186,4 +186,30 @@ jobs:
         run: |
           cd frontend
           npm ci
-          npm audit --audit-level=high
+          npm audit --audit-level=low
+
+      # Generate a reviewable candidate only; never push from CI or bypass the original gate.
+      - name: Prepare non-forced dependency remediation candidate
+        id: remediation
+        if: failure() && github.ref == 'refs/heads/patientplex-v2/integration'
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm audit fix --package-lock-only --ignore-scripts
+          git diff --exit-code -- package.json
+          npm ci
+          npm audit --audit-level=low
+          npx tsc --noEmit
+          npm run lint
+          npm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+
+      - name: Upload validated dependency lockfile candidate
+        if: failure() && github.ref == 'refs/heads/patientplex-v2/integration' && steps.remediation.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-frontend-lockfile
+          path: frontend/package-lock.json
+          retention-days: 1
+          if-no-files-found: error
