@@ -248,6 +248,7 @@ class AnalyticsService:
                 select(func.count(ConversionEvent.id)).where(
                     and_(
                         ConversionEvent.campaign_id == c.id,
+                        ConversionEvent.doctor_id == doctor_id,
                         ConversionEvent.stage == ConversionStage.BOOKING_CONFIRMED,
                     )
                 )
