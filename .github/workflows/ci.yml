@@ -2,7 +2,7 @@ name: PatientPlex CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, patientplex-v2/integration]
   pull_request:
     branches: [main]
 
