@@ -6,12 +6,12 @@ pip install -r requirements.txt
 
 # Run database migrations — add new columns to existing tables
 # This runs BEFORE the app starts so all columns exist when SQLAlchemy queries them
-python -c "
+python - <<'PY'
 import os, sys
 db_url = os.environ.get('DATABASE_URL', '')
 if not db_url:
-    print('No DATABASE_URL set, skipping migrations')
-    sys.exit(0)
+    print('No DATABASE_URL set; refusing migrations')
+    sys.exit(1)
 
 # Convert asyncpg URL to psycopg2 for sync operations
 sync_url = db_url.replace('postgresql+asyncpg://', 'postgresql://').replace('asyncpg://', 'postgresql://')
@@ -43,17 +43,21 @@ try:
         except Exception as e:
             print(f'  ⚠ doctors.{col_name} — {e}')
 
+            raise
+
     # Add new enum values
     for val in ('CHATGPT', 'INSTAGRAM', 'GMB', 'WHATSAPP'):
         try:
-            cur.execute(f\"ALTER TYPE ad_platform_enum ADD VALUE IF NOT EXISTS '{val}'\")
+            cur.execute(f"ALTER TYPE ad_platform_enum ADD VALUE IF NOT EXISTS '{val}'")
             print(f'  ✓ enum {val} — OK')
         except Exception as e:
             print(f'  ⚠ enum {val} — {e}')
 
+            raise
+
     # Migration 005: Add appointment tracking fields
     for col_name, col_type in [
-        ('source', \"VARCHAR(50) DEFAULT 'Walk-in' NOT NULL\"),
+        ('source', "VARCHAR(50) DEFAULT 'Walk-in' NOT NULL"),
         ('revenue_amount', 'FLOAT'),
         ('treatment_done', 'VARCHAR(255)'),
         ('patient_email', 'VARCHAR(255)'),
@@ -64,15 +68,19 @@ try:
         except Exception as e:
             print(f'  ⚠ appointments.{col_name} — {e}')
 
+            raise
+
     # Migration 006: Create staff_role_enum and clinic_staff table
     try:
-        cur.execute(\"DO \\$\\$BEGIN CREATE TYPE staff_role_enum AS ENUM ('OWNER','DOCTOR','SPECIALIST','HYGIENIST','ASSISTANT'); EXCEPTION WHEN duplicate_object THEN NULL; END\\$\\$;\")
+        cur.execute("DO $$BEGIN CREATE TYPE staff_role_enum AS ENUM ('OWNER','DOCTOR','SPECIALIST','HYGIENIST','ASSISTANT'); EXCEPTION WHEN duplicate_object THEN NULL; END$$;")
         print('  ✓ staff_role_enum — OK')
     except Exception as e:
         print(f'  ⚠ staff_role_enum — {e}')
 
+        raise
+
     try:
-        cur.execute(\"\"\"
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS clinic_staff (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 doctor_id UUID NOT NULL REFERENCES doctors(id),
@@ -95,10 +103,12 @@ try:
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 updated_at TIMESTAMPTZ DEFAULT NOW()
             );
-        \"\"\")
+        """)
         print('  ✓ clinic_staff table — OK')
     except Exception as e:
         print(f'  ⚠ clinic_staff table — {e}')
+
+        raise
 
     # Add staff_id to appointments
     try:
@@ -107,9 +117,11 @@ try:
     except Exception as e:
         print(f'  ⚠ appointments.staff_id — {e}')
 
+        raise
+
     # Migration 007: Create patients table
     try:
-        cur.execute(\"\"\"
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS patients (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 doctor_id UUID NOT NULL REFERENCES doctors(id),
@@ -131,10 +143,12 @@ try:
                 updated_at TIMESTAMPTZ DEFAULT NOW(),
                 CONSTRAINT uq_patient_phone_clinic UNIQUE (doctor_id, phone)
             );
-        \"\"\")
+        """)
         print('  ✓ patients table — OK')
     except Exception as e:
         print(f'  ⚠ patients table — {e}')
+
+        raise
 
     # Migration 008: Performance indexes
     indexes = [
@@ -152,35 +166,41 @@ try:
         except Exception as e:
             print(f'  ⚠ index {idx_name} — {e}')
 
+            raise
+
     # Set subdomain_slug for doctors that don't have one yet
     # This enables the public booking page at /book/{slug}
     try:
-        cur.execute(\"\"\"
+        cur.execute("""
             UPDATE doctors
             SET subdomain_slug = TRIM(BOTH '-' FROM LOWER(REPLACE(REPLACE(full_name, ' ', '-'), '.', '')))
             WHERE subdomain_slug IS NULL OR subdomain_slug = ''
-        \"\"\")
+        """)
         updated = cur.statusmessage
         print(f'  ✓ Set subdomain slugs — {updated}')
     except Exception as e:
         print(f'  ⚠ subdomain slugs — {e}')
 
+        raise
+
     # Fix trailing dashes in existing slugs
     try:
-        cur.execute(\"\"\"
+        cur.execute("""
             UPDATE doctors
             SET subdomain_slug = TRIM(BOTH '-' FROM subdomain_slug)
             WHERE subdomain_slug LIKE '%-' OR subdomain_slug LIKE '-%'
-        \"\"\")
+        """)
         fixed = cur.statusmessage
         print(f'  ✓ Fixed slug formatting — {fixed}')
     except Exception as e:
         print(f'  ⚠ slug fix — {e}')
 
+        raise
+
     cur.close()
     conn.close()
     print('Database migrations complete!')
 except Exception as e:
-    print(f'Migration warning (non-fatal): {e}')
-    # Don't fail the build — the app can still start
-"
+    print(f'Migration failed: {type(e).__name__}')
+    sys.exit(1)
+PY
