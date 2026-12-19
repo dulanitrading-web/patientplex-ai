@@ -34,17 +34,12 @@ async def seed_status(
 ):
     """Check if clinic data has been initialized."""
 
-    patient_count = (await db.execute(
-        select(func.count(Patient.id)).where(Patient.doctor_id == doctor.id)
-    )).scalar() or 0
-
-    campaign_count = (await db.execute(
-        select(func.count(Campaign.id)).where(Campaign.doctor_id == doctor.id)
-    )).scalar() or 0
-
-    appt_count = (await db.execute(
-        select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor.id)
-    )).scalar() or 0
+    # One statement snapshot even during concurrent imports.
+    counts = select(*(
+        select(func.count(model.id)).where(model.doctor_id == doctor.id).scalar_subquery()
+        for model in (Patient, Campaign, Appointment)
+    ))
+    patient_count, campaign_count, appt_count = (await db.execute(counts)).one()
 
     return {
         "initialized": patient_count >= 10,  # Legacy volume flag, not proof of origin.
