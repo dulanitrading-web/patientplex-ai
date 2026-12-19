@@ -89,3 +89,11 @@ async def test_twilio_diagnostics_never_fetches_patient_history(client, monkeypa
     assert len(calls) == 2
     assert all(url.endswith(("/test-account.json", "/IncomingPhoneNumbers.json")) for url in calls)
     assert not {"messages", "calls", "recent_messages", "recent_calls"}.intersection(response.json())
+
+
+@pytest.mark.parametrize("path", ["seed/status", "patients/stats", "notifications"])
+async def test_clinic_responses_not_stored(client, auth_headers, path):
+    response = await client.get(f"/api/v1/{path}", headers=auth_headers)
+    if path == "seed/status":
+        assert response.status_code == 200
+    assert "no-store" in response.headers["cache-control"]
