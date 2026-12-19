@@ -117,3 +117,21 @@ def test_cron_rejects_blank_config_and_duplicate_keys(monkeypatch):
             _verify_cron_secret(request(*keys))
         assert error.value.status_code == 403
     _verify_cron_secret(request(b"fixture"))
+
+
+async def test_status_reads_one_consistent_snapshot():
+    from unittest.mock import AsyncMock, Mock
+    from types import SimpleNamespace
+    from app.api.v1.seed import seed_status
+
+    doctor = SimpleNamespace(id=uuid.uuid4(), full_name="Test", clinic_name="Test")
+    result = Mock()
+    result.one.return_value = (12, 3, 7)
+    db = AsyncMock()
+    db.execute.return_value = result
+    data = await seed_status(db=db, doctor=doctor)
+    db.execute.assert_awaited_once()
+    statement = db.execute.await_args.args[0]
+    assert list(statement.compile().params.values()) == [doctor.id] * 3
+    assert (data["patients"], data["campaigns"], data["appointments"]) == (12, 3, 7)
+    assert data["provenance"] == "unverified"
