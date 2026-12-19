@@ -204,16 +204,10 @@ app.add_middleware(
 # --- Cache headers for read-only endpoints ---
 @app.middleware("http")
 async def add_cache_headers(request: Request, call_next):
-    """Add Cache-Control headers on read-only GET endpoints to reduce DB load."""
+    """Prevent cached clinic data surviving an account switch."""
     response = await call_next(request)
-    if request.method == "GET" and "/api/v1/" in request.url.path:
-        path = request.url.path
-        # Cache campaign overview and stats for 5 minutes
-        if any(p in path for p in ["/campaigns/overview", "/appointments/stats", "/patients/stats", "/ga4/", "/gmb/"]):
-            response.headers["Cache-Control"] = "private, max-age=300"
-        # Cache notifications for 1 minute
-        elif "/notifications" in path:
-            response.headers["Cache-Control"] = "private, max-age=60"
+    if request.url.path.startswith("/api/v1/"):
+        response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
