@@ -145,7 +145,7 @@ async def lifespan(app: FastAPI):
                                 await engine.sync_performance(campaign)
                                 synced += 1
                         except Exception as exc:
-                            logger.error("Campaign sync failed for %s: %s", campaign.name, exc)
+                            logger.error("Campaign sync failed for campaign ID %s", campaign.id)
                     await db.commit()
                     logger.info("Auto-sync complete: %d/%d campaigns synced", synced, len(campaigns))
             except Exception as exc:
@@ -326,7 +326,7 @@ async def twilio_diagnostics(request: Request):
                 else:
                     result["twilio_account_status"] = f"error_{resp.status_code}"
         except Exception as e:
-            result["twilio_account_status"] = f"connection_error: {str(e)[:50]}"
+            result["twilio_account_status"] = "connection_error"
 
         # Check phone number config
         try:
@@ -394,7 +394,7 @@ async def telephony_diagnostics(request: Request):
                 else:
                     result["exotel_account_status"] = f"error_{resp.status_code}"
         except Exception as e:
-            result["exotel_account_status"] = f"connection_error: {str(e)[:50]}"
+            result["exotel_account_status"] = "connection_error"
 
     return result
 
@@ -529,7 +529,7 @@ async def trigger_campaign_sync(request: Request):
                     await engine.sync_performance(campaign)
                     synced += 1
             except Exception as exc:
-                errors.append({"campaign": campaign.name, "error": str(exc)[:100]})
+                errors.append({"campaign_id": str(campaign.id), "error": "sync_failed"})
 
         await db.commit()
 
