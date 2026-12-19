@@ -125,6 +125,8 @@ async def lifespan(app: FastAPI):
 
         # Campaign data sync — pulls latest from Google Ads / Meta every 4 hours
         async def _run_campaign_sync():
+            if not settings.ADS_ENABLED:
+                return
             try:
                 from sqlalchemy import select as sa_sel
                 from app.db.session import async_session_factory
@@ -509,6 +511,8 @@ async def trigger_campaign_sync(request: Request):
     and updates the campaigns table so the dashboard shows fresh data automatically.
     """
     _verify_cron_secret(request)
+    if not settings.ADS_ENABLED:
+        raise HTTPException(status_code=503, detail="Ad synchronization disabled")
     from sqlalchemy import select as sa_select
     from app.db.session import async_session_factory
     from app.models.campaign import Campaign, CampaignStatus
