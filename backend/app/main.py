@@ -83,7 +83,7 @@ async def lifespan(app: FastAPI):
             result.close()
         logger.info("Database connection verified — schema managed by Alembic migrations")
     except Exception as e:
-        logger.error(f"Database connection failed: {e}. Run 'alembic upgrade head' to initialize.")
+        logger.error("Database connection failed: %s", type(e).__name__)
 
     # Start agent scheduler + keep-alive + reminders
     try:
@@ -165,7 +165,7 @@ async def lifespan(app: FastAPI):
     except ImportError:
         logger.warning("APScheduler not installed — scheduling disabled")
     except Exception as e:
-        logger.error(f"Failed to start scheduler: {e}")
+        logger.error("Failed to start scheduler: %s", type(e).__name__)
 
     yield
 
