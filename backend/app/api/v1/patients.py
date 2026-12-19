@@ -45,7 +45,7 @@ async def list_patients(
     search: str | None = None,
     source: str | None = None,
     sort_by: str = "last_visit",  # last_visit, revenue, name, visits
-    limit: int = Query(50, le=200),
+    limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
@@ -79,7 +79,7 @@ async def list_patients(
     )
     total = total_result.scalar() or 0
 
-    query = query.limit(limit).offset(offset)
+    query = query.order_by(Patient.id.asc()).limit(limit).offset(offset)
     result = await db.execute(query)
     patients = result.scalars().all()
 
