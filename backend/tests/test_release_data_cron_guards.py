@@ -174,3 +174,19 @@ async def test_testing_lifespan_never_starts_scheduler(monkeypatch):
     async with main.lifespan(main.app):
         assert main._scheduler is None
     assert main._scheduler is None
+
+
+async def test_disabled_ad_sync_stops_before_database(client, monkeypatch):
+    from app.db import session
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Disabled campaign sync opened a database session")
+
+    monkeypatch.setattr(session, "async_session_factory", forbidden)
+    monkeypatch.setattr(settings, "ADS_ENABLED", False)
+    monkeypatch.setattr(settings, "CRON_SECRET", "isolated-ad-test")
+    url = "/api/v1/cron/campaign-sync"
+    assert (await client.post(url)).status_code == 403
+    response = await client.post(url, headers={"X-Cron-Key": "isolated-ad-test"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Ad synchronization disabled"
