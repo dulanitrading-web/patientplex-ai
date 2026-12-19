@@ -45,7 +45,7 @@ async def list_patients(
     search: str | None = None,
     source: str | None = None,
     sort_by: str = "last_visit",  # last_visit, revenue, name, visits
-    limit: int = Query(50, le=200),
+    limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
@@ -54,11 +54,13 @@ async def list_patients(
     query = select(Patient).where(Patient.doctor_id == doctor.id)
 
     if search:
+        # Treat user-entered punctuation as literal text, not SQL LIKE patterns.
+        literal = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         query = query.where(
             or_(
-                Patient.name.ilike(f"%{search}%"),
-                Patient.phone.ilike(f"%{search}%"),
-                Patient.email.ilike(f"%{search}%"),
+                Patient.name.ilike(f"%{literal}%", escape="!"),
+                Patient.phone.ilike(f"%{literal}%", escape="!"),
+                Patient.email.ilike(f"%{literal}%", escape="!"),
             )
         )
     if source:
@@ -75,11 +77,11 @@ async def list_patients(
         query = query.order_by(Patient.last_visit_date.desc().nullslast())
 
     total_result = await db.execute(
-        select(func.count()).select_from(Patient).where(Patient.doctor_id == doctor.id)
+        select(func.count()).select_from(query.order_by(None).subquery())
     )
     total = total_result.scalar() or 0
 
-    query = query.limit(limit).offset(offset)
+    query = query.order_by(Patient.id.asc()).limit(limit).offset(offset)
     result = await db.execute(query)
     patients = result.scalars().all()
 

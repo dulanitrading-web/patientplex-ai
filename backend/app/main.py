@@ -23,7 +23,7 @@ try:
 except ImportError:
     pass  # sentry-sdk not installed — skip
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -145,7 +145,7 @@ async def lifespan(app: FastAPI):
                                 await engine.sync_performance(campaign)
                                 synced += 1
                         except Exception as exc:
-                            logger.error("Campaign sync failed for %s: %s", campaign.name, exc)
+                            logger.error("Campaign sync failed for campaign ID %s", campaign.id)
                     await db.commit()
                     logger.info("Auto-sync complete: %d/%d campaigns synced", synced, len(campaigns))
             except Exception as exc:
@@ -204,16 +204,10 @@ app.add_middleware(
 # --- Cache headers for read-only endpoints ---
 @app.middleware("http")
 async def add_cache_headers(request: Request, call_next):
-    """Add Cache-Control headers on read-only GET endpoints to reduce DB load."""
+    """Prevent cached clinic data surviving an account switch."""
     response = await call_next(request)
-    if request.method == "GET" and "/api/v1/" in request.url.path:
-        path = request.url.path
-        # Cache campaign overview and stats for 5 minutes
-        if any(p in path for p in ["/campaigns/overview", "/appointments/stats", "/patients/stats", "/ga4/", "/gmb/"]):
-            response.headers["Cache-Control"] = "private, max-age=300"
-        # Cache notifications for 1 minute
-        elif "/notifications" in path:
-            response.headers["Cache-Control"] = "private, max-age=60"
+    if request.url.path.startswith("/api/v1/"):
+        response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -302,11 +296,9 @@ async def health_probe() -> dict:
 
 
 @app.get("/api/v1/diagnostics/twilio", tags=["diagnostics"])
-async def twilio_diagnostics(key: str = ""):
-    """Check Twilio connectivity — requires diagnostics key for security."""
-    from fastapi import HTTPException
-    if key != settings.SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid diagnostics key")
+async def twilio_diagnostics(request: Request):
+    """Check Twilio connectivity — requires the separate cron secret header."""
+    _verify_cron_secret(request)
     result = {
         "twilio_configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN),
         "twilio_phone_set": bool(settings.TWILIO_PHONE_NUMBER),
@@ -334,7 +326,7 @@ async def twilio_diagnostics(key: str = ""):
                 else:
                     result["twilio_account_status"] = f"error_{resp.status_code}"
         except Exception as e:
-            result["twilio_account_status"] = f"connection_error: {str(e)[:50]}"
+            result["twilio_account_status"] = "connection_error"
 
         # Check phone number config
         try:
@@ -360,53 +352,13 @@ async def twilio_diagnostics(key: str = ""):
         except Exception:
             pass
 
-        # Check recent messages
-        try:
-            import httpx
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Messages.json?PageSize=5",
-                    auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
-                    timeout=10,
-                )
-                if resp.status_code == 200:
-                    msgs = resp.json().get("messages", [])
-                    result["recent_messages"] = len(msgs)
-                    result["messages"] = [
-                        {"from": m.get("from"), "to": m.get("to"), "status": m.get("status"), "direction": m.get("direction"), "date": m.get("date_sent"), "body_preview": (m.get("body") or "")[:30]}
-                        for m in msgs
-                    ]
-        except Exception:
-            pass
-
-        # Check recent calls
-        try:
-            import httpx
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Calls.json?PageSize=5",
-                    auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
-                    timeout=10,
-                )
-                if resp.status_code == 200:
-                    calls = resp.json().get("calls", [])
-                    result["recent_calls"] = len(calls)
-                    result["calls"] = [
-                        {"from": c.get("from"), "to": c.get("to"), "status": c.get("status"), "direction": c.get("direction"), "duration": c.get("duration"), "date": c.get("date_created")}
-                        for c in calls
-                    ]
-        except Exception:
-            pass
-
     return result
 
 
 @app.get("/api/v1/diagnostics/telephony", tags=["diagnostics"])
-async def telephony_diagnostics(key: str = ""):
+async def telephony_diagnostics(request: Request):
     """Check telephony provider status — Exotel (primary) + Twilio (backup)."""
-    from fastapi import HTTPException
-    if key != settings.SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid diagnostics key")
+    _verify_cron_secret(request)
 
     result = {
         "call_provider": settings.CALL_PROVIDER,
@@ -442,7 +394,7 @@ async def telephony_diagnostics(key: str = ""):
                 else:
                     result["exotel_account_status"] = f"error_{resp.status_code}"
         except Exception as e:
-            result["exotel_account_status"] = f"connection_error: {str(e)[:50]}"
+            result["exotel_account_status"] = "connection_error"
 
     return result
 
@@ -450,13 +402,14 @@ async def telephony_diagnostics(key: str = ""):
 def _verify_cron_secret(request: Request):
     """Verify X-Cron-Key header matches CRON_SECRET. Fail closed."""
     import hmac
-    if not settings.CRON_SECRET:
+    if not (settings.CRON_SECRET or '').strip():
         raise HTTPException(
             status_code=503,
             detail="Cron endpoints disabled — CRON_SECRET not configured",
         )
-    key = request.headers.get("X-Cron-Key", "")
-    if not hmac.compare_digest(key, settings.CRON_SECRET):
+    keys = request.headers.getlist("X-Cron-Key")
+    key = keys[0] if len(keys) == 1 else ""
+    if not hmac.compare_digest(key.encode(), settings.CRON_SECRET.encode()):
         raise HTTPException(status_code=403, detail="Invalid cron key")
 
 
@@ -577,7 +530,7 @@ async def trigger_campaign_sync(request: Request):
                     await engine.sync_performance(campaign)
                     synced += 1
             except Exception as exc:
-                errors.append({"campaign": campaign.name, "error": str(exc)[:100]})
+                errors.append({"campaign_id": str(campaign.id), "error": "sync_failed"})
 
         await db.commit()
 
