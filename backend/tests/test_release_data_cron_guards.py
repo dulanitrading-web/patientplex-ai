@@ -148,3 +148,19 @@ async def test_patient_search_literal_symbols(client, auth_headers, db_session, 
     data = response.json()
     assert data["total"] == data["count"] == 1
     assert data["patients"][0]["name"] == "A!_%"
+
+
+async def test_volume_never_verifies_patient_origin(client, auth_headers, db_session):
+    owner = await db_session.scalar(select(Doctor))
+    for index in range(11):
+        if index:
+            db_session.add(Patient(doctor_id=owner.id, name="Isolated fixture",
+                                   phone=f"00000000{index:02d}"))
+            await db_session.commit()
+        if index in (0, 9, 10):
+            response = await client.get("/api/v1/seed/status", headers=auth_headers)
+            assert response.status_code == 200
+            data = response.json()
+            assert data["patients"] == index
+            assert data["provenance"] == "unverified"
+            assert data["synthetic_initialization_enabled"] is False
