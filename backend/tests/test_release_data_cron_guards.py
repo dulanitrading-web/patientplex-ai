@@ -135,3 +135,16 @@ async def test_status_reads_one_consistent_snapshot():
     assert list(statement.compile().params.values()) == [doctor.id] * 3
     assert (data["patients"], data["campaigns"], data["appointments"]) == (12, 3, 7)
     assert data["provenance"] == "unverified"
+
+
+@pytest.mark.parametrize("term", ["%", "_", "!", "!_%", "a!_%"])
+async def test_patient_search_literal_symbols(client, auth_headers, db_session, term):
+    doctor = await db_session.scalar(select(Doctor))
+    for i, name in enumerate(("A!_%", "Axyz")):
+        db_session.add(Patient(doctor_id=doctor.id, name=name, phone=f"900000000{i}"))
+    await db_session.commit()
+    response = await client.get("/api/v1/patients/", headers=auth_headers, params={"search": term})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == data["count"] == 1
+    assert data["patients"][0]["name"] == "A!_%"
