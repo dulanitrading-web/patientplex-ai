@@ -72,3 +72,20 @@ async def test_diagnostics_rejects_query_keys_and_fails_closed(client, monkeypat
     assert (await client.get(url, params={"key": settings.SECRET_KEY})).status_code == 403
     assert (await client.get(url, params={"key": settings.CRON_SECRET})).status_code == 403
     assert (await client.get(url, headers={"X-Cron-Key": settings.SECRET_KEY})).status_code == 403
+
+async def test_twilio_diagnostics_never_fetches_patient_history(client, monkeypatch):
+    import httpx
+    calls = []
+    async def fake_get(self, url, **kwargs):
+        calls.append(str(url))
+        return httpx.Response(200, json={"incoming_phone_numbers": []})
+    monkeypatch.setattr(settings, "CRON_SECRET", "test-only")
+    monkeypatch.setattr(settings, "TWILIO_ACCOUNT_SID", "test-account")
+    monkeypatch.setattr(settings, "TWILIO_AUTH_TOKEN", "test-token")
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    response = await client.request("GET", "/api/v1/diagnostics/twilio",
+                                    headers={"X-Cron-Key": "test-only"})
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert all(url.endswith(("/test-account.json", "/IncomingPhoneNumbers.json")) for url in calls)
+    assert not {"messages", "calls", "recent_messages", "recent_calls"}.intersection(response.json())
