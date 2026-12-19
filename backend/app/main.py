@@ -23,7 +23,7 @@ try:
 except ImportError:
     pass  # sentry-sdk not installed — skip
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -302,11 +302,9 @@ async def health_probe() -> dict:
 
 
 @app.get("/api/v1/diagnostics/twilio", tags=["diagnostics"])
-async def twilio_diagnostics(key: str = ""):
-    """Check Twilio connectivity — requires diagnostics key for security."""
-    from fastapi import HTTPException
-    if key != settings.SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid diagnostics key")
+async def twilio_diagnostics(request: Request):
+    """Check Twilio connectivity — requires the separate cron secret header."""
+    _verify_cron_secret(request)
     result = {
         "twilio_configured": bool(settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN),
         "twilio_phone_set": bool(settings.TWILIO_PHONE_NUMBER),
@@ -402,11 +400,9 @@ async def twilio_diagnostics(key: str = ""):
 
 
 @app.get("/api/v1/diagnostics/telephony", tags=["diagnostics"])
-async def telephony_diagnostics(key: str = ""):
+async def telephony_diagnostics(request: Request):
     """Check telephony provider status — Exotel (primary) + Twilio (backup)."""
-    from fastapi import HTTPException
-    if key != settings.SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid diagnostics key")
+    _verify_cron_secret(request)
 
     result = {
         "call_provider": settings.CALL_PROVIDER,
@@ -456,7 +452,7 @@ def _verify_cron_secret(request: Request):
             detail="Cron endpoints disabled — CRON_SECRET not configured",
         )
     key = request.headers.get("X-Cron-Key", "")
-    if not hmac.compare_digest(key, settings.CRON_SECRET):
+    if not hmac.compare_digest(key.encode(), settings.CRON_SECRET.encode()):
         raise HTTPException(status_code=403, detail="Invalid cron key")
 
 
