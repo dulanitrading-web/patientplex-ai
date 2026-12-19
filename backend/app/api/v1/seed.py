@@ -47,7 +47,9 @@ async def seed_status(
     )).scalar() or 0
 
     return {
-        "initialized": patient_count >= 10,
+        "initialized": patient_count >= 10,  # Legacy volume flag, not proof of origin.
+        "provenance": "unverified",
+        "synthetic_initialization_enabled": False,
         "patients": patient_count,
         "campaigns": campaign_count,
         "appointments": appt_count,
