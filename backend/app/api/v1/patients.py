@@ -54,11 +54,13 @@ async def list_patients(
     query = select(Patient).where(Patient.doctor_id == doctor.id)
 
     if search:
+        # Treat user-entered punctuation as literal text, not SQL LIKE patterns.
+        literal = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         query = query.where(
             or_(
-                Patient.name.ilike(f"%{search}%"),
-                Patient.phone.ilike(f"%{search}%"),
-                Patient.email.ilike(f"%{search}%"),
+                Patient.name.ilike(f"%{literal}%", escape="!"),
+                Patient.phone.ilike(f"%{literal}%", escape="!"),
+                Patient.email.ilike(f"%{literal}%", escape="!"),
             )
         )
     if source:
