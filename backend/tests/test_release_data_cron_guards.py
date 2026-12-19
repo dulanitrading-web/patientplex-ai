@@ -42,6 +42,8 @@ async def test_retired_seed_is_read_only_and_counts_are_tenant_scoped(
         status = await client.get("/api/v1/seed/status", headers=headers)
         assert status.status_code == 200
         assert status.json()["patients"] == expected
+        assert status.json()["provenance"] == "unverified"
+        assert status.json()["synthetic_initialization_enabled"] is False
         assert status.json()["campaigns"] == 0
         assert status.json()["appointments"] == 0
     assert await counts() == before
