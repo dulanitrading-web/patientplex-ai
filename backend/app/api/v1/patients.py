@@ -75,7 +75,7 @@ async def list_patients(
         query = query.order_by(Patient.last_visit_date.desc().nullslast())
 
     total_result = await db.execute(
-        select(func.count()).select_from(Patient).where(Patient.doctor_id == doctor.id)
+        select(func.count()).select_from(query.order_by(None).subquery())
     )
     total = total_result.scalar() or 0
 
