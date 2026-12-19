@@ -402,12 +402,13 @@ async def telephony_diagnostics(request: Request):
 def _verify_cron_secret(request: Request):
     """Verify X-Cron-Key header matches CRON_SECRET. Fail closed."""
     import hmac
-    if not settings.CRON_SECRET:
+    if not (settings.CRON_SECRET or '').strip():
         raise HTTPException(
             status_code=503,
             detail="Cron endpoints disabled — CRON_SECRET not configured",
         )
-    key = request.headers.get("X-Cron-Key", "")
+    keys = request.headers.getlist("X-Cron-Key")
+    key = keys[0] if len(keys) == 1 else ""
     if not hmac.compare_digest(key.encode(), settings.CRON_SECRET.encode()):
         raise HTTPException(status_code=403, detail="Invalid cron key")
 
