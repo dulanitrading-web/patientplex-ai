@@ -358,44 +358,6 @@ async def twilio_diagnostics(request: Request):
         except Exception:
             pass
 
-        # Check recent messages
-        try:
-            import httpx
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Messages.json?PageSize=5",
-                    auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
-                    timeout=10,
-                )
-                if resp.status_code == 200:
-                    msgs = resp.json().get("messages", [])
-                    result["recent_messages"] = len(msgs)
-                    result["messages"] = [
-                        {"from": m.get("from"), "to": m.get("to"), "status": m.get("status"), "direction": m.get("direction"), "date": m.get("date_sent"), "body_preview": (m.get("body") or "")[:30]}
-                        for m in msgs
-                    ]
-        except Exception:
-            pass
-
-        # Check recent calls
-        try:
-            import httpx
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Calls.json?PageSize=5",
-                    auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
-                    timeout=10,
-                )
-                if resp.status_code == 200:
-                    calls = resp.json().get("calls", [])
-                    result["recent_calls"] = len(calls)
-                    result["calls"] = [
-                        {"from": c.get("from"), "to": c.get("to"), "status": c.get("status"), "direction": c.get("direction"), "duration": c.get("duration"), "date": c.get("date_created")}
-                        for c in calls
-                    ]
-        except Exception:
-            pass
-
     return result
 
 
