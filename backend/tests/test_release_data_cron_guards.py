@@ -1,0 +1,74 @@
+"""Isolated regression tests for retired seeding, tenant counts and cron guards."""
+import uuid
+
+import pytest
+from sqlalchemy import func, select
+
+from app.core.config import settings
+from app.models.call_log import ConversionEvent
+from app.models.campaign import Campaign
+from app.models.conversation import Appointment, Conversation
+from app.models.doctor import Doctor
+from app.models.patient import Patient
+
+
+async def test_retired_seed_is_read_only_and_counts_are_tenant_scoped(
+    client, auth_headers, db_session
+):
+    first = await db_session.scalar(select(Doctor))
+    email = f"seed-isolation-{uuid.uuid4().hex}@patientplex.ai"
+    response = await client.post("/api/v1/auth/signup", json={
+        "full_name": "Synthetic Clinic Two",
+        "email": email,
+        "phone": "+919000000001",
+        "password": "OnlyForIsolatedTests123!",
+    })
+    assert response.status_code == 201
+    other_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    second = await db_session.scalar(select(Doctor).where(Doctor.email == email))
+    db_session.add(Patient(doctor_id=first.id, name="Synthetic test fixture", phone="0000000000"))
+    await db_session.commit()
+
+    models = (Patient, Campaign, Conversation, Appointment, ConversionEvent)
+    async def counts():
+        return [await db_session.scalar(select(func.count()).select_from(model)) for model in models]
+    before = await counts()
+
+    assert (await client.post("/api/v1/seed/initialize")).status_code == 401
+    for headers, expected in ((auth_headers, 1), (other_headers, 0)):
+        for _ in range(2):
+            result = await client.post("/api/v1/seed/initialize", headers=headers)
+            assert result.status_code == 410
+        status = await client.get("/api/v1/seed/status", headers=headers)
+        assert status.status_code == 200
+        assert status.json()["patients"] == expected
+        assert status.json()["campaigns"] == 0
+        assert status.json()["appointments"] == 0
+    assert await counts() == before
+    assert first.id != second.id
+
+
+@pytest.mark.parametrize("endpoint", [
+    "reminders", "slot-filler", "win-back", "review-requests",
+    "doctor-digest", "campaign-sync", "lead-sync",
+])
+async def test_cron_rejects_missing_or_wrong_secret(client, monkeypatch, endpoint):
+    url = f"/api/v1/cron/{endpoint}"
+    monkeypatch.setattr(settings, "CRON_SECRET", "")
+    assert (await client.post(url)).status_code == 503
+    monkeypatch.setattr(settings, "CRON_SECRET", "synthetic-test-only-secret")
+    assert (await client.post(url)).status_code == 403
+    assert (await client.post(url, headers={"X-Cron-Key": "wrong"})).status_code == 403
+    assert (await client.post(url, headers={"X-Cron-Key": "caf\u00e9"})).status_code == 403
+
+
+@pytest.mark.parametrize("endpoint", ["twilio", "telephony"])
+async def test_diagnostics_rejects_query_keys_and_fails_closed(client, monkeypatch, endpoint):
+    url = f"/api/v1/diagnostics/{endpoint}"
+    monkeypatch.setattr(settings, "CRON_SECRET", "")
+    assert (await client.get(url)).status_code == 503
+    monkeypatch.setattr(settings, "SECRET_KEY", "synthetic-jwt-signing-key")
+    monkeypatch.setattr(settings, "CRON_SECRET", "synthetic-cron-secret")
+    assert (await client.get(url, params={"key": settings.SECRET_KEY})).status_code == 403
+    assert (await client.get(url, params={"key": settings.CRON_SECRET})).status_code == 403
+    assert (await client.get(url, headers={"X-Cron-Key": settings.SECRET_KEY})).status_code == 403
