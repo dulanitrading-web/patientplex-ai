@@ -59,7 +59,7 @@ async def test_cron_rejects_missing_or_wrong_secret(client, monkeypatch, endpoin
     monkeypatch.setattr(settings, "CRON_SECRET", "synthetic-test-only-secret")
     assert (await client.post(url)).status_code == 403
     assert (await client.post(url, headers={"X-Cron-Key": "wrong"})).status_code == 403
-    assert (await client.post(url, headers={"X-Cron-Key": "caf\u00e9"})).status_code == 403
+    assert (await client.post(url, headers=[(b"X-Cron-Key", b"caf\xe9")])).status_code == 403
 
 
 @pytest.mark.parametrize("endpoint", ["twilio", "telephony"])
