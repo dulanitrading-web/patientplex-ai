@@ -164,3 +164,13 @@ async def test_volume_never_verifies_patient_origin(client, auth_headers, db_ses
             assert data["patients"] == index
             assert data["provenance"] == "unverified"
             assert data["synthetic_initialization_enabled"] is False
+
+
+async def test_testing_lifespan_never_starts_scheduler(monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "_testing", True)
+    monkeypatch.setattr(main, "_scheduler", None)
+    async with main.lifespan(main.app):
+        assert main._scheduler is None
+    assert main._scheduler is None
