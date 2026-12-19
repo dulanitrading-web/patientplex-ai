@@ -97,3 +97,21 @@ async def test_clinic_responses_not_stored(client, auth_headers, path):
     if path == "seed/status":
         assert response.status_code == 200
     assert "no-store" in response.headers["cache-control"]
+
+def test_cron_rejects_blank_config_and_duplicate_keys(monkeypatch):
+    from fastapi import HTTPException, Request
+    from app.main import _verify_cron_secret
+
+    def request(*keys):
+        return Request({"type": "http", "headers": [(b"x-cron-key", key) for key in keys]})
+
+    monkeypatch.setattr(settings, "CRON_SECRET", "   ")
+    with pytest.raises(HTTPException) as error:
+        _verify_cron_secret(request(b"   "))
+    assert error.value.status_code == 503
+    monkeypatch.setattr(settings, "CRON_SECRET", "fixture")
+    for keys in [(b"fixture", b"wrong"), (b"wrong", b"fixture"), (b"fixture", b"fixture")]:
+        with pytest.raises(HTTPException) as error:
+            _verify_cron_secret(request(*keys))
+        assert error.value.status_code == 403
+    _verify_cron_secret(request(b"fixture"))
