@@ -48,6 +48,21 @@ async def test_retired_seed_is_read_only_and_counts_are_tenant_scoped(
         assert status.json()["appointments"] == 0
     assert await counts() == before
     assert first.id != second.id
+    patient_id = await db_session.scalar(
+        select(Patient.id).where(Patient.doctor_id == first.id)
+    )
+    assert patient_id is not None
+    url = f"/api/v1/patients/{patient_id}"
+    assert (await client.get(url, headers=auth_headers)).status_code == 200
+    for suffix in ("", "/appointments/export"):
+        denied = await client.get(url + suffix, headers=other_headers)
+        missing = await client.get(
+            f"/api/v1/patients/{uuid.uuid4()}{suffix}", headers=other_headers
+        )
+        assert denied.status_code == missing.status_code == 404
+        assert denied.json() == missing.json()
+        assert "Synthetic test fixture" not in denied.text
+
 
 
 @pytest.mark.parametrize("endpoint", [
