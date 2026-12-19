@@ -66,6 +66,10 @@ _scheduler = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _scheduler
+    if _testing:
+        # Isolated browser/test sessions must not schedule outbound jobs.
+        yield
+        return
     # Startup
     if settings.SECRET_KEY == "change-this-to-a-random-secret-key-in-production":
         logger.warning("SECRET_KEY is set to the default value.")
