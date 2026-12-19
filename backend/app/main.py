@@ -118,7 +118,7 @@ async def lifespan(app: FastAPI):
                     await db.commit()
                     logger.info("Reminders: %s, no-shows marked: %d", summary, no_shows)
             except Exception as exc:
-                logger.error("Reminder job failed: %s", exc)
+                logger.error("Reminder job failed: %s", type(exc).__name__)
 
         _scheduler.add_job(_run_reminders, "interval", minutes=30, id="auto_reminders")
         count += 1
@@ -155,7 +155,7 @@ async def lifespan(app: FastAPI):
                     await db.commit()
                     logger.info("Auto-sync complete: %d/%d campaigns synced", synced, len(campaigns))
             except Exception as exc:
-                logger.error("Campaign sync job failed: %s", exc)
+                logger.error("Campaign sync job failed: %s", type(exc).__name__)
 
         _scheduler.add_job(_run_campaign_sync, "interval", hours=4, id="auto_campaign_sync")
         count += 1
