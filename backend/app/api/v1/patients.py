@@ -46,7 +46,7 @@ async def list_patients(
     source: str | None = None,
     sort_by: str = "last_visit",  # last_visit, revenue, name, visits
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=9223372036854775807),
     doctor: Doctor = Depends(get_current_doctor),
     db: AsyncSession = Depends(get_db),
 ):
