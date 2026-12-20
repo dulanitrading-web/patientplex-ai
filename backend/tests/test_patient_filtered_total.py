@@ -20,3 +20,12 @@ async def test_filtered_total_before_pagination(client, auth_headers, db_session
         data = response.json()
         assert data["total"] == total
         assert len(data["patients"]) == count
+
+
+async def test_patient_offset_bounds(client, auth_headers):
+    for offset in (-1, 2**63, 10**40):
+        response = await client.get(
+            "/api/v1/patients/", headers=auth_headers, params={"offset": offset},
+        )
+        assert response.status_code == 422
+        assert any(error["loc"] == ["query", "offset"] for error in response.json()["detail"])
