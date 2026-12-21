@@ -26,3 +26,12 @@ async def test_tied_patient_pages(client, auth_headers, db_session):
             assert response.status_code == 200
             assert response.json()["total"] == 3
             assert [p["id"] for p in response.json()["patients"]] == [patient_id]
+
+
+@pytest.mark.parametrize("offset", [-1, 2**63, "not-an-integer"])
+async def test_patient_offset_validation_location(client, auth_headers, offset):
+    response = await client.get(
+        "/api/v1/patients/", headers=auth_headers, params={"offset": offset}
+    )
+    assert response.status_code == 422
+    assert any(error["loc"] == ["query", "offset"] for error in response.json()["detail"])
