@@ -16,7 +16,6 @@ router = APIRouter(prefix="/seed", tags=["seed"])
 
 @router.post("/initialize")
 async def initialize_clinic_data(
-    db: AsyncSession = Depends(get_db),
     doctor: Doctor = Depends(get_current_doctor),
 ):
     raise HTTPException(status_code=410, detail="Synthetic clinic initialization is disabled")
