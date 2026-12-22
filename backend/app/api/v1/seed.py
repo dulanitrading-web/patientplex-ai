@@ -26,7 +26,7 @@ async def seed_status(
     db: AsyncSession = Depends(get_db),
     doctor: Doctor = Depends(get_current_doctor),
 ):
-    """Check if clinic data has been initialized."""
+    """Report scoped inventory, not proof of provenance."""
 
     patient_count = (await db.execute(
         select(func.count(Patient.id)).where(Patient.doctor_id == doctor.id)
@@ -41,7 +41,8 @@ async def seed_status(
     )).scalar() or 0
 
     return {
-        "initialized": patient_count >= 10,
+        "initialized": False,  # Retired seed operation; inventory cannot prove origin.
+        "reconciliation_status": "unverified",
         "patients": patient_count,
         "campaigns": campaign_count,
         "appointments": appt_count,
