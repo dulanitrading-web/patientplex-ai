@@ -28,19 +28,20 @@ async def seed_status(
 ):
     """Report scoped inventory, not proof of provenance."""
 
-    if getattr(doctor, "id", None) is None:
+    doctor_id = getattr(doctor, "id", None)
+    if doctor_id is None or isinstance(doctor_id, bool) or not str(doctor_id).strip():
         raise HTTPException(status_code=403, detail="Clinic identity required")
 
     patient_count = (await db.execute(
-        select(func.count(Patient.id)).where(Patient.doctor_id == doctor.id)
+        select(func.count(Patient.id)).where(Patient.doctor_id == doctor_id)
     )).scalar() or 0
 
     campaign_count = (await db.execute(
-        select(func.count(Campaign.id)).where(Campaign.doctor_id == doctor.id)
+        select(func.count(Campaign.id)).where(Campaign.doctor_id == doctor_id)
     )).scalar() or 0
 
     appt_count = (await db.execute(
-        select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor.id)
+        select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor_id)
     )).scalar() or 0
 
     return {
