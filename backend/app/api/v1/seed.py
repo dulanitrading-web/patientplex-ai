@@ -1,5 +1,7 @@
 """Retired synthetic initialization and read-only clinic counts."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +31,7 @@ async def seed_status(
     """Report scoped inventory, not proof of provenance."""
 
     doctor_id = getattr(doctor, "id", None)
-    if doctor_id is None or isinstance(doctor_id, bool) or not str(doctor_id).strip():
+    if not isinstance(doctor_id, UUID):
         raise HTTPException(status_code=403, detail="Clinic identity required")
 
     patient_count = (await db.execute(
