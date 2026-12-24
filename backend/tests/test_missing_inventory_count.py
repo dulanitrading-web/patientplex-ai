@@ -8,12 +8,13 @@ from fastapi import HTTPException
 
 
 @pytest.mark.parametrize("missing", [0, 1, 2, None])
-def test_inventory_distinguishes_missing_from_zero(missing):
+@pytest.mark.parametrize("invalid", [None, -1, False, 1.5, "0"])
+def test_inventory_distinguishes_missing_from_zero(missing, invalid):
     from app.api.v1.seed import seed_status
 
     rows = [Mock() for _ in range(3)]
     for index, row in enumerate(rows):
-        row.scalar.return_value = None if index == missing else 0
+        row.scalar.return_value = invalid if index == missing else 0
     db = SimpleNamespace(execute=AsyncMock(side_effect=rows))
     doctor = SimpleNamespace(id=UUID(int=1), full_name="", clinic_name="")
     if missing is None:
