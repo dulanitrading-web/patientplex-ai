@@ -36,15 +36,18 @@ async def seed_status(
 
     patient_count = (await db.execute(
         select(func.count(Patient.id)).where(Patient.doctor_id == doctor_id)
-    )).scalar() or 0
+    )).scalar()
 
     campaign_count = (await db.execute(
         select(func.count(Campaign.id)).where(Campaign.doctor_id == doctor_id)
-    )).scalar() or 0
+    )).scalar()
 
     appt_count = (await db.execute(
         select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor_id)
-    )).scalar() or 0
+    )).scalar()
+
+    if None in (patient_count, campaign_count, appt_count):
+        raise HTTPException(status_code=503, detail="Inventory count unavailable")
 
     return {
         "initialized": False,  # Retired seed operation; inventory cannot prove origin.
