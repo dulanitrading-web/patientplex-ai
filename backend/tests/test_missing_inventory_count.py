@@ -25,3 +25,12 @@ def test_inventory_distinguishes_missing_from_zero(missing, invalid):
         with pytest.raises(HTTPException) as error:
             asyncio.run(seed_status(db=db, doctor=doctor))
         assert error.value.status_code == 503
+
+
+def test_authenticated_clinic_cannot_initialize_synthetic_data():
+    from app.api.v1.seed import initialize_clinic_data
+
+    doctor = SimpleNamespace(id=UUID(int=1))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(initialize_clinic_data(doctor=doctor))
+    assert error.value.status_code == 410
