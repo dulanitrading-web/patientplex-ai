@@ -34,3 +34,22 @@ def test_authenticated_clinic_cannot_initialize_synthetic_data():
     with pytest.raises(HTTPException) as error:
         asyncio.run(initialize_clinic_data(doctor=doctor))
     assert error.value.status_code == 410
+
+
+@pytest.mark.parametrize("index", range(3))
+def test_inventory_database_failure_is_sanitized(index):
+    from unittest.mock import AsyncMock, Mock
+    from sqlalchemy.exc import OperationalError
+    from app.api.v1.seed import seed_status
+
+    result = Mock()
+    result.scalar.return_value = 0
+    execute = AsyncMock(side_effect=[result] * index + [
+        OperationalError("private-query", {}, Exception("private-error"))
+    ])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(seed_status(db=SimpleNamespace(execute=execute),
+                                doctor=SimpleNamespace(id=UUID(int=1))))
+    assert error.value.status_code == 503
+    assert error.value.detail == "Inventory count unavailable"
+    assert execute.await_count == index + 1
