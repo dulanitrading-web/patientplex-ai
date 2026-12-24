@@ -46,7 +46,7 @@ async def seed_status(
         select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor_id)
     )).scalar()
 
-    if None in (patient_count, campaign_count, appt_count):
+    if any(type(n) is not int or n < 0 for n in (patient_count, campaign_count, appt_count)):
         raise HTTPException(status_code=503, detail="Inventory count unavailable")
 
     return {
