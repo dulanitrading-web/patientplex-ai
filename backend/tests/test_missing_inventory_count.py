@@ -1,0 +1,26 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
+
+import pytest
+from fastapi import HTTPException
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2, None])
+def test_inventory_distinguishes_missing_from_zero(missing):
+    from app.api.v1.seed import seed_status
+
+    rows = [Mock() for _ in range(3)]
+    for index, row in enumerate(rows):
+        row.scalar.return_value = None if index == missing else 0
+    db = SimpleNamespace(execute=AsyncMock(side_effect=rows))
+    doctor = SimpleNamespace(id=UUID(int=1), full_name="", clinic_name="")
+    if missing is None:
+        data = asyncio.run(seed_status(db=db, doctor=doctor))
+        assert [data[k] for k in ("patients", "campaigns", "appointments")] == [0, 0, 0]
+        assert data["reconciliation_status"] == "unverified"
+    else:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(seed_status(db=db, doctor=doctor))
+        assert error.value.status_code == 503
