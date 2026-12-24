@@ -31,7 +31,7 @@ async def seed_status(
     """Report scoped inventory, not proof of provenance."""
 
     doctor_id = getattr(doctor, "id", None)
-    if not isinstance(doctor_id, UUID):
+    if not isinstance(doctor_id, UUID) or doctor_id.int == 0:
         raise HTTPException(status_code=403, detail="Clinic identity required")
 
     patient_count = (await db.execute(
