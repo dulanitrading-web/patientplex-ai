@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, func
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_doctor
@@ -34,17 +35,20 @@ async def seed_status(
     if not isinstance(doctor_id, UUID) or doctor_id.int == 0:
         raise HTTPException(status_code=403, detail="Clinic identity required")
 
-    patient_count = (await db.execute(
-        select(func.count(Patient.id)).where(Patient.doctor_id == doctor_id)
-    )).scalar()
+    try:
+        patient_count = (await db.execute(
+            select(func.count(Patient.id)).where(Patient.doctor_id == doctor_id)
+        )).scalar()
 
-    campaign_count = (await db.execute(
-        select(func.count(Campaign.id)).where(Campaign.doctor_id == doctor_id)
-    )).scalar()
+        campaign_count = (await db.execute(
+            select(func.count(Campaign.id)).where(Campaign.doctor_id == doctor_id)
+        )).scalar()
 
-    appt_count = (await db.execute(
-        select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor_id)
-    )).scalar()
+        appt_count = (await db.execute(
+            select(func.count(Appointment.id)).where(Appointment.doctor_id == doctor_id)
+        )).scalar()
+    except (OperationalError, PoolTimeout):
+        raise HTTPException(status_code=503, detail="Inventory count unavailable") from None
 
     if any(type(n) is not int or n < 0 for n in (patient_count, campaign_count, appt_count)):
         raise HTTPException(status_code=503, detail="Inventory count unavailable")
