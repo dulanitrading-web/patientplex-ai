@@ -41,7 +41,7 @@ try:
             cur.execute(f'ALTER TABLE doctors ADD COLUMN IF NOT EXISTS {col_name} {col_type}')
             print(f'  ✓ doctors.{col_name} — OK')
         except Exception as e:
-            print(f'  ⚠ doctors.{col_name} — {e}')
+            print(f'  ⚠ doctors.{col_name} — {type(e).__name__}')
 
             raise
 
@@ -51,7 +51,7 @@ try:
             cur.execute(f"ALTER TYPE ad_platform_enum ADD VALUE IF NOT EXISTS '{val}'")
             print(f'  ✓ enum {val} — OK')
         except Exception as e:
-            print(f'  ⚠ enum {val} — {e}')
+            print(f'  ⚠ enum {val} — {type(e).__name__}')
 
             raise
 
@@ -66,7 +66,7 @@ try:
             cur.execute(f'ALTER TABLE appointments ADD COLUMN IF NOT EXISTS {col_name} {col_type}')
             print(f'  ✓ appointments.{col_name} — OK')
         except Exception as e:
-            print(f'  ⚠ appointments.{col_name} — {e}')
+            print(f'  ⚠ appointments.{col_name} — {type(e).__name__}')
 
             raise
 
@@ -75,7 +75,7 @@ try:
         cur.execute("DO $$BEGIN CREATE TYPE staff_role_enum AS ENUM ('OWNER','DOCTOR','SPECIALIST','HYGIENIST','ASSISTANT'); EXCEPTION WHEN duplicate_object THEN NULL; END$$;")
         print('  ✓ staff_role_enum — OK')
     except Exception as e:
-        print(f'  ⚠ staff_role_enum — {e}')
+        print(f'  ⚠ staff_role_enum — {type(e).__name__}')
 
         raise
 
@@ -106,7 +106,7 @@ try:
         """)
         print('  ✓ clinic_staff table — OK')
     except Exception as e:
-        print(f'  ⚠ clinic_staff table — {e}')
+        print(f'  ⚠ clinic_staff table — {type(e).__name__}')
 
         raise
 
@@ -115,7 +115,7 @@ try:
         cur.execute('ALTER TABLE appointments ADD COLUMN IF NOT EXISTS staff_id UUID REFERENCES clinic_staff(id)')
         print('  ✓ appointments.staff_id — OK')
     except Exception as e:
-        print(f'  ⚠ appointments.staff_id — {e}')
+        print(f'  ⚠ appointments.staff_id — {type(e).__name__}')
 
         raise
 
@@ -146,7 +146,7 @@ try:
         """)
         print('  ✓ patients table — OK')
     except Exception as e:
-        print(f'  ⚠ patients table — {e}')
+        print(f'  ⚠ patients table — {type(e).__name__}')
 
         raise
 
@@ -164,7 +164,7 @@ try:
             cur.execute(f'CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({cols})')
             print(f'  ✓ index {idx_name} — OK')
         except Exception as e:
-            print(f'  ⚠ index {idx_name} — {e}')
+            print(f'  ⚠ index {idx_name} — {type(e).__name__}')
 
             raise
 
@@ -179,7 +179,7 @@ try:
         updated = cur.statusmessage
         print(f'  ✓ Set subdomain slugs — {updated}')
     except Exception as e:
-        print(f'  ⚠ subdomain slugs — {e}')
+        print(f'  ⚠ subdomain slugs — {type(e).__name__}')
 
         raise
 
@@ -193,7 +193,7 @@ try:
         fixed = cur.statusmessage
         print(f'  ✓ Fixed slug formatting — {fixed}')
     except Exception as e:
-        print(f'  ⚠ slug fix — {e}')
+        print(f'  ⚠ slug fix — {type(e).__name__}')
 
         raise
 
